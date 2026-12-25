@@ -2,7 +2,7 @@
  * Surface Family Resolver (`src/ui/lib/surface-families.ts`).
  *
  * A module exports lazy UI surfaces under several *kinds* (`inline`/`pill`, `card`/`tile`,
- * `detail`/`panel`, `overlay`). Hosts (bar, control-center, dash, corner-deck, popovers) never
+ * `detail`/`panel`, `overlay`). Hosts (bar, control-center, dash, panels, popovers) never
  * care which alias a module chose — they ask for a **family**. This is the single place that
  * knows the alias pairs, replacing ~19 hand-written `surfaces?.detail ?? surfaces?.panel` sites
  * and two duplicated "which modules have a card/tile" scans.
@@ -12,18 +12,26 @@
 
 import type { ModuleSurfaceKind, ModuleSurfaceLoader } from '../../host/types.ts';
 
-/** Semantic slot families a host can request. */
-export type SurfaceFamily = 'strip' | 'card' | 'detail' | 'overlay';
+/**
+ * Optional module body shapes (all host-agnostic; the host owns every container):
+ * - `strip`: 1D bounded body (`horizontal` / `vertical`)
+ * - `card`:  2D bounded body (`span × rowSpan`)
+ * - `view`:  unbounded interactive body (host puts it in a popover / subpage / tab / modal)
+ *
+ * A module's live summary and actions are plain data published via `registerGlance()`
+ * (`src/ui/lib/glance.svelte.ts`); hosts fall back to rendering that glance when a module
+ * has no custom body. `detail` is a legacy alias of `view`; `overlay` is a host layer
+ * surface, not a content shape.
+ */
+export type SurfaceFamily = 'strip' | 'card' | 'view' | 'detail' | 'overlay';
 
 /** Ordered alias list per family — first defined loader wins. */
 export const SURFACE_FAMILY_KINDS: Readonly<Record<SurfaceFamily, readonly ModuleSurfaceKind[]>> = {
-	/** 1D strip item (Bar / compact strip). */
 	strip: ['inline', 'pill'],
-	/** 2D bounded widget (Control Center / Dash). */
 	card: ['card', 'tile'],
-	/** Unbounded detail view (popover / subpage / settings pane). */
+	view: ['detail', 'panel'],
+	/** @deprecated Alias of `view`. */
 	detail: ['detail', 'panel'],
-	/** Full-screen / modal layer. */
 	overlay: ['overlay']
 };
 

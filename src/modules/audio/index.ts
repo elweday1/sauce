@@ -23,7 +23,7 @@ import {
 import { pipewireModule } from './pipewire-provider.svelte.ts';
 import { getStreamMediaBinding, startStreamMediaTracker } from './stream-media-tracker.svelte.ts';
 import { audioInputModule } from './input/index.ts';
-import { classifyDevice } from '#ui';
+import { classifyDevice, registerGlance } from '#ui';
 
 export interface ResolvedAppIcon {
 	readonly kind: 'file' | 'theme' | 'mat';
@@ -495,6 +495,28 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 		const stopPipewire = await pipewireModule.start?.(ctx as unknown as ModuleContext);
 		const stopStreamMedia = startStreamMediaTracker(ctx as unknown as ModuleContext);
 		const stopAudioInput = audioInputModule.start?.(ctx as any);
+		ctx.scope.add(
+			registerGlance('audio', {
+				glance: () => {
+					const audio = ctx.useOptional<AudioContract>('audio');
+					if (!audio) return null;
+					const raw = Number(audio.volume ?? 0);
+					const pct = Math.round(raw > 1 ? raw : raw * 100);
+					const icon = audio.muted ? 'volume_off' : pct <= 1 ? 'volume_mute' : pct < 50 ? 'volume_down' : 'volume_up';
+					return {
+						icon,
+						progress: Math.max(0, Math.min(1, pct / 100)),
+						active: !audio.muted,
+						tooltip: audio.muted ? 'Muted · Middle-click to unmute' : `Volume ${pct}% · Scroll to adjust`,
+						secondary: () => void audio.toggleMute(),
+						scroll: (dy) => {
+							void audio.adjustVolume(dy < 0 ? 5 : -5);
+							return true;
+						}
+					};
+				}
+			})
+		);
 		ctx.scope.add(() => {
 			if (typeof stopAudioInput === 'function') void stopAudioInput();
 			stopStreamMedia();

@@ -261,7 +261,7 @@
 </script>
 
 <StatusPill
-	class="cc-pill"
+	class="cc-pill shell-pill"
 	{active}
 	ariaLabel={ariaSummary}
 	ariaExpanded={active}

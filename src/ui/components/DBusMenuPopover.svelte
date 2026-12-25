@@ -233,7 +233,7 @@
 		{@attach animatePopover()}
 		{@attach attachPop}
 		{autohide}
-		class="shell-popover shell-ctx-popover"
+		class="shell-popover shell-ctx-popover blur-r-popover"
 		has-arrow={false}
 		onclosed={handleClosed}
 	>

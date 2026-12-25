@@ -19,6 +19,7 @@ import {
 import { mprisModule } from './mpris-provider.svelte.ts';
 import { disposeCavaSpectrumStream } from './cava-stream.svelte.ts';
 import { disposeMediaLyricsStore, getMediaLyricsStore } from './lyrics-state.svelte.ts';
+import { startMediaGlance } from './glance.svelte.ts';
 
 export interface MediaConfig {
 	/** Set `visualizer #false` in config.kdl to disable the CAVA audio visualizer (falls back to a play/pause button). */
@@ -180,7 +181,9 @@ export const mediaModule: ModuleBehavior<MediaConfig> = {
 		const offSetting = ctx.on('host:setting-changed', (ev) => {
 			if (ev?.moduleId === 'media') syncLyrics();
 		});
+		const stopGlance = startMediaGlance(ctx as unknown as ModuleContext);
 		ctx.scope.add(() => {
+			stopGlance();
 			offSetting();
 			if (typeof stopMpris === 'function') void stopMpris();
 			disposeCavaSpectrumStream();

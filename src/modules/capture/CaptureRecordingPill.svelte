@@ -1,24 +1,35 @@
 <script lang="ts">
 	import { setup } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
-	import { applyA11yToWindow, MatIcon } from '#ui';
+	import { applyA11yToWindow, LayerSurface, MatIcon } from '#ui';
 	import { captureEngine } from './capture-engine.svelte.ts';
 
 	let { monitor = null, isTablet = false }: { monitor?: any; isTablet?: boolean } = $props();
 </script>
 
-<window
-	class={['shell-capture-window', { 'tablet-mode': isTablet }]}
+<LayerSurface
+	id="capture.recording"
 	namespace="shell-capture-recording"
-	layer="overlay"
-	anchor="top right"
-	layer-margin-top={18}
-	layer-margin-right={18}
-	exclusivity="ignore"
-	keymode="none"
+	windowClass={['shell-capture-window', { 'tablet-mode': isTablet }]}
+	defaults={{
+		layer: 'overlay',
+		anchor: ['top', 'right'],
+		margin: { top: 18, right: 18, bottom: 0, left: 0 },
+		exclusivity: 'ignore',
+		keymode: 'none',
+		inputMode: 'full',
+		transition: 'fade',
+		durationMs: 140
+	}}
+	meta={{
+		label: 'Recording Indicator',
+		description: 'Active screen recording timer and stop button',
+		icon: 'radio_button_checked',
+		group: 'Capture',
+		ownerModuleId: 'capture'
+	}}
 	{monitor}
-	decorated={false}
-	{@attach setup((w: any) => applyA11yToWindow(w))}
+	onWindowBind={(w) => { if (w) applyA11yToWindow(w); }}
 >
 	<button
 		class="cap-rec-pill"
@@ -34,4 +45,4 @@
 			<label class="cap-rec-stop">Stop</label>
 		</box>
 	</button>
-</window>
+</LayerSurface>

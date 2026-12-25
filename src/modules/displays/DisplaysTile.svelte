@@ -67,6 +67,7 @@
 		{span}
 		{rowSpan}
 		icon={brightness ? brightnessIcon(pct) : 'monitor'}
+		tone="warning"
 		iconFilled={brightness ? pct > 25 : displayCount > 0}
 		title="Display"
 		shortTitle={brightness ? `${pct}%` : subtitle}

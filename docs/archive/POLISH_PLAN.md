@@ -4,8 +4,8 @@
 
 **Generated:** 2026-12-23  
 **Companions:**
-- [DEDUPLICATION_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/DEDUPLICATION_AUDIT.md) — Structural & non-structural LOC reduction plan (`~34.5k–54.2k` structural + `~8k–15k` extra)
-- [CONSISTENCY_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/CONSISTENCY_AUDIT.md) — Colors, easing curves, durations, typography, styling/animation split
+- [DEDUPLICATION_AUDIT.md](DEDUPLICATION_AUDIT.md) — Structural & non-structural LOC reduction plan (`~34.5k–54.2k` structural + `~8k–15k` extra)
+- [CONSISTENCY_AUDIT.md](CONSISTENCY_AUDIT.md) — Colors, easing curves, durations, typography, styling/animation split
 
 ---
 

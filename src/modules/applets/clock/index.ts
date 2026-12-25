@@ -3,7 +3,7 @@ import type { CalendarEvent, SessionContract } from './deps.types.ts';
 import { apps, settings } from '#sys/desktop';
 import { exec } from '#sys/process';
 import { createModuleSlot, defineSettings, owned, type ModuleBehavior } from '#host';
-import { compileStyleRules, truncate } from '#ui';
+import { compileStyleRules, registerGlance, truncate } from '#ui';
 import { disposeSharedClock, getSharedClock } from './clock-store.svelte.ts';
 
 export interface ClockConfig {
@@ -178,6 +178,22 @@ export const clockModule: ModuleBehavior<ClockConfig> = {
 		const session = ctx.useOptional<SessionContract>('session');
 		if (session?.onResume) ctx.scope.add(session.onResume(() => getSharedClock().syncNow()));
 		ctx.scope.add(disposeSharedClock);
+		const clock = getSharedClock();
+		ctx.scope.add(clock.subscribe());
+		ctx.scope.add(
+			registerGlance('clock', {
+				glance: () => {
+					const now = new Date(clock.nowMs);
+					const opts = resolveClockOptions(ctx.config as ClockConfig);
+					return {
+						label: now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: !opts.format24h }),
+						sublabel: opts.showDate ? now.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : undefined,
+						layout: opts.showDate ? 'stacked' : 'inline',
+						tooltip: now.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
+					};
+				}
+			})
+		);
 	}
 };
 

@@ -224,7 +224,10 @@ export function gskBuildRoundedRectPath(
 	h: number,
 	radius: number
 ): any {
-	return gskBuildSquirclePath(x, y, w, h, radius);
+	const r = Math.max(0, Math.min(radius, w * 0.5, h * 0.5));
+	// Circular arcs (exponent 2.0) match GTK CSS `border-radius` exactly; a superellipse here
+	// leaves gaps against CSS-painted tile fills, focus outlines and inset glows.
+	return gskBuildSquirclePath(x, y, w, h, r, 2.0);
 }
 
 /** Builds a bar rectangle path with rounded top corners and a flat bottom edge. */

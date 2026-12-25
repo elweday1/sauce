@@ -47,11 +47,13 @@
 		gskFillRoundedRect,
 		gskFillSolid,
 		gskRect,
+		gskStrokeOpposingGradient,
 		gskStrokeSolid,
 		pushRectClip,
 		sampleGskPalette,
 		setGskSnapshotFunc
 	} from '../lib/gsk.ts';
+	import { resolveSurfaceMaterial } from '../lib/surface-material.ts';
 
 	let {
 		value = 0,
@@ -235,10 +237,12 @@
 		const capY = rimInset;
 		const capW = Math.max(4, c.width - rimInset * 2);
 		const capH = Math.max(4, c.height - rimInset * 2);
+		const isStadium = c.corner === 'stadium';
 		const capR =
 			c.corner === 'sharp' ? 0
 				: c.corner === 'crisp' ? Math.min(c.shapeRadius, 4, capW / 2, capH / 2)
-					: Math.min(c.shapeRadius, capW / 2, capH / 2);
+					: isStadium ? Math.min(capW / 2, capH / 2)
+						: Math.min(c.shapeRadius, capW / 2, capH / 2);
 
 		const capPath = gskBuildRoundedRectPath(capX, capY, capW, capH, capR);
 		if (!capPath) return;
@@ -268,11 +272,22 @@
 					const g1 = c.reverse ? mainOrigin + mainSpan * (1 - c.ratio) : mainOrigin + mainSpan * c.ratio;
 					if (fillPath && fillBounds) {
 						const gradRgb: Rgb01 = isGlassCapsule ? [1, 1, 1] : c.accentCol;
+						const brightWhitePrimary =
+							isGlassCapsule &&
+							!c.pal.isLight &&
+							c.accentCol[0] > 0.94 &&
+							c.accentCol[1] > 0.94 &&
+							c.accentCol[2] > 0.94;
 						const stops = isGlassCapsule
-							? [
-									{ offset: 0, rgb: gradRgb, alpha: c.pal.isLight ? 0.86 : 0.22 + pressAnim * 0.04 },
-									{ offset: 1, rgb: gradRgb, alpha: c.pal.isLight ? 0.94 : 0.34 + pressAnim * 0.04 }
-								]
+							? brightWhitePrimary
+								? [
+										{ offset: 0, rgb: gradRgb, alpha: 0.92 + pressAnim * 0.04 },
+										{ offset: 1, rgb: gradRgb, alpha: 1.0 }
+									]
+								: [
+										{ offset: 0, rgb: gradRgb, alpha: c.pal.isLight ? 0.86 : 0.22 + pressAnim * 0.04 },
+										{ offset: 1, rgb: gradRgb, alpha: c.pal.isLight ? 0.94 : 0.34 + pressAnim * 0.04 }
+									]
 							: [
 									{ offset: 0, rgb: gradRgb, alpha: fillAlpha * 0.92 },
 									{ offset: 1, rgb: gradRgb, alpha: fillAlpha }
@@ -304,10 +319,33 @@
 			if (clipped) c.snapshot.pop();
 		}
 
-		gskDrawCapsuleRim(
-			c.snapshot, capPath, capY, capH, c.bounds, c.pal, c.fgRgb, c.materialFinish, strokeW, hoverAnim,
-			hoverAnim > 0.05 || pressAnim > 0.05
+		const surfaceMat = resolveSurfaceMaterial(
+			(path, fallback) => desktopStyle.getToken(path, fallback),
+			{ width: capW, height: capH, active: hoverAnim > 0.05 || pressAnim > 0.05 }
 		);
+		if (c.materialFinish === 'glass' && !c.pal.isLight && surfaceMat.rim && c.bounds) {
+			const boost = hoverAnim * 0.08;
+			gskStrokeOpposingGradient(
+				c.snapshot,
+				capPath,
+				surfaceMat.rim.strokeWidth,
+				capY,
+				capH,
+				Math.min(0.65, surfaceMat.rim.topAlpha + boost),
+				Math.min(0.22, surfaceMat.rim.midAlpha + boost * 0.4),
+				Math.min(0.55, surfaceMat.rim.bottomAlpha + boost * 0.7),
+				c.bounds,
+				undefined,
+				surfaceMat.rim.lightAngleDeg,
+				capX,
+				capW
+			);
+		} else {
+			gskDrawCapsuleRim(
+				c.snapshot, capPath, capY, capH, c.bounds, c.pal, c.fgRgb, c.materialFinish, strokeW, hoverAnim,
+				hoverAnim > 0.05 || pressAnim > 0.05
+			);
+		}
 		if (c.focusVisible && !disabled) {
 			drawFocusRing(c.snapshot, c.width, c.height, 2, Math.max(0, capR - 1), c.accentCol, c.pal.highContrast);
 		}

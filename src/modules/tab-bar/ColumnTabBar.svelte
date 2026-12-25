@@ -775,7 +775,7 @@
 						: null}
 				<popover
 					type="context"
-					class="shell-popover tab-preview-popover blur-r-card"
+					class="shell-popover tab-preview-popover blur-r-popover"
 					autohide={false}
 					has-arrow={false}
 					position={isRail ? (cfg.railSide === 'left' ? 'right' : 'left') : cfg.edge === 'bottom' ? 'top' : 'bottom'}
@@ -1125,7 +1125,7 @@
 
 				<popover
 					type="context"
-					class="shell-popover tab-corner-popover blur-r-card"
+					class="shell-popover tab-corner-popover blur-r-popover"
 					autohide={false}
 					has-arrow={false}
 					position={cfg.edge === 'bottom' ? 'top' : 'bottom'}

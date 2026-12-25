@@ -11,6 +11,8 @@
 	import { getGI, MonitorQuery } from '#gtk';
 	import { unrefNodeTimer, type ActiveModuleHandle, type ShellHost } from '#host';
 	import ShellBoundary from './ui/components/ShellBoundary.svelte';
+	import GlassRimOverlay from './ui/components/GlassRimOverlay.svelte';
+	import { registerSlot } from './ui/lib/slots.svelte.ts';
 	import { evictBlurCache } from './ui/lib/blurred-backdrop-cache.ts';
 	import { evictThumbnailCache } from './ui/lib/thumbnail-cache.ts';
 
@@ -291,7 +293,25 @@
 			void host.stop();
 		};
 	});
+
+	// Default token-driven surface overlay fallback (priority -100).
+	// Registered in `onMount` (not `$effect`) so `registerSlot`'s `slotRevision += 1` never loops.
+	// Any `role: "style"` module can override `ui.surfaceOverlay` via `registerSlot()` without editing UI widgets.
+	onMount(() => {
+		return registerSlot('ui.surfaceOverlay', defaultSurfaceOverlay, {
+			id: 'host:surface-overlay',
+			priority: -100
+		});
+	});
 </script>
+
+{#snippet defaultSurfaceOverlay(props: { active?: boolean; radiusOverride?: number } = {})}
+	<GlassRimOverlay
+		type="overlay"
+		active={Boolean(props?.active)}
+		radiusOverride={props?.radiusOverride}
+	/>
+{/snippet}
 
 {#each overlays as item (`${item.id}:${item.revision}`)}
 	{@const OverlayComponent = item.component}

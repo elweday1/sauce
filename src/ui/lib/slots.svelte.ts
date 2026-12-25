@@ -15,6 +15,8 @@ import type { Snippet } from 'svelte';
 
 export const UI_PRIMITIVE_NAMES = [
 	'surface',
+	'surfaceUnderlay',
+	'surfaceOverlay',
 	'button',
 	'toggle',
 	'slider',
@@ -88,6 +90,21 @@ export function registerSlot(
 export function resolveSlots(slot: string): readonly SlotEntry[] {
 	void slotRevision;
 	return slotMap.get(slot.trim()) ?? [];
+}
+
+/**
+ * Resolves a composable layer stack (e.g. `ui.surfaceOverlay`, `ui.surfaceUnderlay`):
+ * - If any entry has `priority >= 0`, returns all entries with `priority >= 0` sorted by `order asc`
+ *   (so one or more style-module layers cleanly replace host fallbacks at `priority < 0`).
+ * - Otherwise returns the fallback entries sorted by `order asc`.
+ */
+export function resolveLayerStack(slot: string): readonly SlotEntry[] {
+	void slotRevision;
+	const all = slotMap.get(slot.trim());
+	if (!all || all.length === 0) return [];
+	const active = all.filter((e) => e.priority >= 0);
+	const picked = active.length > 0 ? active : all;
+	return [...picked].sort((a, b) => a.order - b.order || b.priority - a.priority);
 }
 
 /** Returns the single highest-priority `{#snippet}` for a slot (e.g. `ui.slider` or `view:media.player`) (reactive). */

@@ -4,7 +4,7 @@
 
 **Generated:** 2026-12-23  
 **Scope:** `/home/nasser/.gemini/antigravity/scratch/shell/src/`  
-**Companion doc:** [DEDUPLICATION_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/DEDUPLICATION_AUDIT.md)
+**Companion doc:** [DEDUPLICATION_AUDIT.md](DEDUPLICATION_AUDIT.md)
 
 This audit captures **divergence** — places where the shell does the **same thing in different ways**, hardcodes its own colors/sizes/borders/animations instead of using tokens, or splits one behavior across incompatible systems. These inconsistencies aren't always textual duplicates, but they are the **#1 source of visual drift and subtle UX bugs**.
 
@@ -106,7 +106,7 @@ The same kind of UI element animates via completely different mechanisms:
 ### F. Timers & Error Handling
 - **`198` raw `setTimeout`**, **`10` `setInterval`**, **`1` `timeout_add`** in `src/modules/`.
 - Most aren't tied to an automatic abort/dispose scope.
-- **`972` `try {` blocks** and **`721` `typeof ... === 'function'` guards** (see [DEDUPLICATION_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/DEDUPLICATION_AUDIT.md) Section 7) hide genuine contract mismatches.
+- **`972` `try {` blocks** and **`721` `typeof ... === 'function'` guards** (see [DEDUPLICATION_AUDIT.md](DEDUPLICATION_AUDIT.md) Section 7) hide genuine contract mismatches.
 
 **Fix:**
 - Route module timers through `ProviderLifecycle` / `Presence` so teardown is guaranteed.

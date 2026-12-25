@@ -21,6 +21,52 @@ import {
 
 export type ThemeMode = 'dark' | 'light';
 
+/**
+ * Generic cross-module surface & control contracts (keeps themes decoupled from module class names).
+ *
+ * These rules are ALSO appended to the `theme:skin` CSS layer by `HostCssLoader.applyTheme()`
+ * so explicit opt-out contracts (e.g. `entry.shell-input-bare`) always beat a skin's own generic
+ * element rules (`entry { ... }`). GTK resolves providers by priority first, so a contract that
+ * only lived in a lower layer could never win over `theme.css` — inside the skin layer it wins by
+ * selector specificity instead, while a skin can still restyle a bare input deliberately by
+ * targeting `.shell-input-bare` itself.
+ */
+export const SHELL_CONTRACT_CSS = `/* Generic cross-module surface & control contracts */
+.shell-surface-compositor {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+}
+entry.shell-input-bare,
+entry.shell-input-bare:focus-within {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	padding: 0 4px;
+}
+button.shell-btn-primary,
+.shell-btn-primary {
+	background-color: var(--shell-primary);
+	background-image: none;
+	color: var(--shell-on-primary);
+	border: none;
+	border-radius: var(--shell-radius-pill);
+}
+button.shell-btn-primary .mat-icon,
+button.shell-btn-primary label,
+button.shell-btn-primary image,
+.shell-btn-primary .mat-icon,
+.shell-btn-primary label,
+.shell-btn-primary image {
+	color: var(--shell-on-primary);
+	opacity: 1;
+}
+`;
+
 export type ThemeAxisKey =
 	| 'material'
 	| 'shape'
@@ -33,7 +79,41 @@ export type ThemeAxisKey =
 	| 'icons'
 	| 'chrome'
 	| 'palette'
-	| 'wallpaper';
+	| 'wallpaper'
+	| 'field'
+	| 'materialProgram'
+	| 'drivers'
+	| 'anchors';
+
+export interface ThemeFieldConfig {
+	compose?: 'separate' | 'union' | 'smooth-union' | 'subtract';
+	maxNodes?: number;
+	merge?: { mode?: 'none' | 'travel-bell'; radius?: number };
+}
+
+export interface ThemeMaterialProgramConfig {
+	/** Relative to theme directory, `~/`, or absolute path to a GLSL backdrop shader. */
+	program?: string;
+	/** Optional foreground/overlay GLSL shader path. */
+	overlay?: string;
+	/** Arbitrary numeric or Vec4 shader parameters passed straight to the compositor. */
+	params?: Record<string, number | readonly [number, number, number, number]>;
+}
+
+export interface ThemeDriverSpec {
+	kind?: 'spring' | 'linear' | 'instant';
+	stiffness?: number;
+	dampingRatio?: number;
+	durationMs?: number;
+	releaseThreshold?: number;
+}
+
+export interface ThemeAnchorsConfig {
+	emergeFrom?: 'source-center' | 'edge' | 'center' | 'stack';
+	contentFadeFraction?: number;
+	shrinkStart?: number;
+	widenStart?: number;
+}
 
 export interface ThemeBlurConfig {
 	enabled?: boolean;
@@ -48,11 +128,31 @@ export interface ThemeSurfaceTextureConfig {
 	opacity?: number;
 }
 
+export interface ThemeSpringSpec {
+	stiffness?: number;
+	dampingRatio?: number;
+}
+
+export interface ThemeMergeConfig {
+	mode?: 'none' | 'travel-bell';
+	travelRadius?: number;
+}
+
+export interface ThemeOpticsConfig {
+	refraction?: number;
+	dispersion?: number;
+	/** `[height, bevelWidth, extrusion]` anchor tuples for height-scaled glass edges. */
+	bevelAnchors?: ReadonlyArray<readonly [number, number, number]>;
+	merge?: ThemeMergeConfig;
+}
+
 export interface ThemeMaterialAxis {
 	finish?: 'glass' | 'matte' | 'tonal' | 'flat';
 	opacity?: number;
+	tintAlpha?: number;
 	blur?: ThemeBlurConfig;
 	texture?: ThemeSurfaceTextureConfig;
+	optics?: ThemeOpticsConfig;
 	sheen?: number;
 	glow?: number;
 }
@@ -62,6 +162,8 @@ export interface ThemeShapeAxis {
 	radius?: number;
 	cap?: 'butt' | 'square' | 'round';
 	morph?: boolean;
+	/** `[height, pressedCornerRadius]` anchor tuples for press shape morphing. */
+	pressCornerAnchors?: ReadonlyArray<readonly [number, number]>;
 }
 
 export interface ThemeStrokeAxis {
@@ -81,6 +183,8 @@ export interface ThemeEmphasisAxis {
 	active?: 'fill' | 'tonal' | 'underline' | 'left-bar' | 'border' | 'invert';
 	contentTint?: boolean;
 	chromaticBadges?: boolean;
+	singleColorFamily?: boolean;
+	semanticIcons?: 'always' | 'active';
 }
 
 export interface ThemeDensityAxis {
@@ -97,10 +201,31 @@ export interface ThemeTypographyAxis {
 	headers?: 'normal' | 'upper';
 }
 
+export interface ThemePressMotionConfig {
+	scale?: number;
+	neighborShove?: boolean;
+	releaseThreshold?: number;
+	actorSpring?: ThemeSpringSpec;
+	reactorSpring?: ThemeSpringSpec;
+	cornerSpring?: ThemeSpringSpec;
+}
+
+export interface ThemeExpandMotionConfig {
+	staggerMs?: number;
+	contentFadeFraction?: number;
+	shrinkStart?: number;
+	widenStart?: number;
+	outSpring?: ThemeSpringSpec;
+	inSpring?: ThemeSpringSpec;
+}
+
 export interface ThemeMotionAxis {
 	scale?: number;
 	feel?: 'instant' | 'snappy' | 'smooth' | 'bouncy';
 	reduceMotion?: boolean;
+	colorSpring?: ThemeSpringSpec;
+	press?: ThemePressMotionConfig;
+	expand?: ThemeExpandMotionConfig;
 }
 
 export interface ThemeIconsAxis {
@@ -159,6 +284,14 @@ export interface ThemeManifest {
 	icons?: ThemeIconsAxis;
 	chrome?: ThemeChromeAxis;
 	wallpaper?: ThemeWallpaperConfig;
+	/** Generic shape-field composition rules (`separate`, `union`, `smooth-union`, `subtract`). */
+	field?: ThemeFieldConfig;
+	/** Generic compositor shader program + arbitrary uniforms (zero material hardcoding). */
+	materialProgram?: ThemeMaterialProgramConfig;
+	/** Named generic animation drivers (`spring`, `linear`, `instant`). */
+	drivers?: Record<string, ThemeDriverSpec>;
+	/** Generic emergence & sub-phase choreography anchor defaults. */
+	anchors?: ThemeAnchorsConfig;
 	palette?: {
 		dark?: ThemePaletteColors;
 		light?: ThemePaletteColors;
@@ -172,9 +305,16 @@ export interface ResolvedThemeAxes {
 	material: {
 		finish: 'glass' | 'matte' | 'tonal' | 'flat';
 		opacity: number;
+		tintAlpha: number;
 		opaque: boolean;
 		blur: { enabled: boolean; radius: number; noise: number; saturation: number };
 		texture: { kind: 'none' | 'micro-grid'; size: number; opacity: number };
+		optics: {
+			refraction: number;
+			dispersion: number;
+			bevelAnchors: ReadonlyArray<readonly [number, number, number]>;
+			merge: { mode: 'none' | 'travel-bell'; travelRadius: number };
+		};
 		sheen: number;
 		glow: number;
 	};
@@ -183,6 +323,7 @@ export interface ResolvedThemeAxes {
 		radius: number;
 		cap: 'butt' | 'square' | 'round';
 		morph: boolean;
+		pressCornerAnchors: ReadonlyArray<readonly [number, number]>;
 	};
 	stroke: {
 		width: number;
@@ -199,6 +340,8 @@ export interface ResolvedThemeAxes {
 		active: 'fill' | 'tonal' | 'underline' | 'left-bar' | 'border' | 'invert';
 		contentTint: boolean;
 		chromaticBadges: boolean;
+		singleColorFamily: boolean;
+		semanticIcons: 'always' | 'active';
 	};
 	density: {
 		scale: 'compact' | 'comfortable' | 'spacious';
@@ -216,6 +359,23 @@ export interface ResolvedThemeAxes {
 		scale: number;
 		feel: 'instant' | 'snappy' | 'smooth' | 'bouncy';
 		reduceMotion: boolean;
+		colorSpring: { stiffness: number; dampingRatio: number };
+		press: {
+			scale: number;
+			neighborShove: boolean;
+			releaseThreshold: number;
+			actorSpring: { stiffness: number; dampingRatio: number };
+			reactorSpring: { stiffness: number; dampingRatio: number };
+			cornerSpring: { stiffness: number; dampingRatio: number };
+		};
+		expand: {
+			staggerMs: number;
+			contentFadeFraction: number;
+			shrinkStart: number;
+			widenStart: number;
+			outSpring: { stiffness: number; dampingRatio: number };
+			inSpring: { stiffness: number; dampingRatio: number };
+		};
 	};
 	icons: {
 		family: 'rounded' | 'outlined' | 'sharp';
@@ -403,10 +563,56 @@ export function resolveThemeAxes(manifest: ThemeManifest | null | undefined): Re
 					: 'shadow');
 	const topology = m.chrome?.topology ?? 'floating';
 
+	const resolveSpring = (
+		spec: ThemeSpringSpec | undefined,
+		fallbackStiffness: number,
+		fallbackDamping: number
+	): { stiffness: number; dampingRatio: number } => ({
+		stiffness:
+			typeof spec?.stiffness === 'number' && Number.isFinite(spec.stiffness) && spec.stiffness > 0
+				? spec.stiffness
+				: fallbackStiffness,
+		dampingRatio:
+			typeof spec?.dampingRatio === 'number' && Number.isFinite(spec.dampingRatio) && spec.dampingRatio > 0
+				? clamp(spec.dampingRatio, 0.1, 2.0)
+				: fallbackDamping
+	});
+
+	const tintAlpha =
+		typeof m.material?.tintAlpha === 'number' && Number.isFinite(m.material.tintAlpha)
+			? clamp(m.material.tintAlpha, 0, 1)
+			: opacity;
+	const bevelAnchors: ReadonlyArray<readonly [number, number, number]> = Array.isArray(
+		m.material?.optics?.bevelAnchors
+	)
+		? m.material!.optics!.bevelAnchors!.filter(
+				(a): a is readonly [number, number, number] =>
+					Array.isArray(a) && a.length === 3 && a.every((n) => typeof n === 'number' && Number.isFinite(n))
+			)
+		: [];
+	const pressCornerAnchors: ReadonlyArray<readonly [number, number]> = Array.isArray(
+		m.shape?.pressCornerAnchors
+	)
+		? m.shape!.pressCornerAnchors!.filter(
+				(a): a is readonly [number, number] =>
+					Array.isArray(a) && a.length === 2 && a.every((n) => typeof n === 'number' && Number.isFinite(n))
+			)
+		: [];
+	const mergeMode: 'none' | 'travel-bell' =
+		m.material?.optics?.merge?.mode === 'travel-bell' ? 'travel-bell' : 'none';
+	const travelRadius =
+		typeof m.material?.optics?.merge?.travelRadius === 'number' &&
+		Number.isFinite(m.material.optics.merge.travelRadius)
+			? Math.max(0, m.material.optics.merge.travelRadius)
+			: 0;
+	const singleColorFamily = Boolean(m.emphasis?.singleColorFamily);
+	const semanticIcons: 'always' | 'active' = m.emphasis?.semanticIcons === 'always' ? 'always' : 'active';
+
 	return {
 		material: {
 			finish,
 			opacity,
+			tintAlpha,
 			opaque,
 			blur: {
 				enabled: blurEnabled,
@@ -419,16 +625,72 @@ export function resolveThemeAxes(manifest: ThemeManifest | null | undefined): Re
 				size: textureSize,
 				opacity: textureOpacity
 			},
+			optics: {
+				refraction:
+					typeof m.material?.optics?.refraction === 'number' && Number.isFinite(m.material.optics.refraction)
+						? Math.max(0, m.material.optics.refraction)
+						: 0,
+				dispersion:
+					typeof m.material?.optics?.dispersion === 'number' && Number.isFinite(m.material.optics.dispersion)
+						? Math.max(0, m.material.optics.dispersion)
+						: 0,
+				bevelAnchors,
+				merge: {
+					mode: mergeMode,
+					travelRadius
+				}
+			},
 			sheen: typeof m.material?.sheen === 'number' ? clamp(m.material.sheen, 0, 1) : finish === 'glass' ? 0.65 : 0,
 			glow: typeof m.material?.glow === 'number' ? clamp(m.material.glow, 0, 1) : finish === 'glass' ? 0.55 : 0
 		},
-		shape: { corner, radius, cap, morph },
+		shape: { corner, radius, cap, morph, pressCornerAnchors },
 		stroke: { width: strokeWidth, emphasis: strokeEmphasis },
 		indicator: { form, thickness, handle, segments, stops },
-		emphasis: { active: activeEmphasis, contentTint, chromaticBadges },
+		emphasis: { active: activeEmphasis, contentTint, chromaticBadges, singleColorFamily, semanticIcons },
 		density: { scale: densityScale, gap, pad },
 		typography: { sans, mono, size, scaleRatio, headers },
-		motion: { scale: motionScale, feel, reduceMotion },
+		motion: {
+			scale: motionScale,
+			feel,
+			reduceMotion,
+			colorSpring: resolveSpring(m.motion?.colorSpring, 380, 0.9),
+			press: {
+				scale:
+					typeof m.motion?.press?.scale === 'number' && Number.isFinite(m.motion.press.scale)
+						? clamp(m.motion.press.scale, 0.8, 1.3)
+						: 1.0,
+				neighborShove: Boolean(m.motion?.press?.neighborShove),
+				releaseThreshold:
+					typeof m.motion?.press?.releaseThreshold === 'number' &&
+					Number.isFinite(m.motion.press.releaseThreshold)
+						? clamp(m.motion.press.releaseThreshold, 0, 1)
+						: 0.75,
+				actorSpring: resolveSpring(m.motion?.press?.actorSpring, 300, 0.8),
+				reactorSpring: resolveSpring(m.motion?.press?.reactorSpring, 60, 0.45),
+				cornerSpring: resolveSpring(m.motion?.press?.cornerSpring, 600, 0.8)
+			},
+			expand: {
+				staggerMs:
+					typeof m.motion?.expand?.staggerMs === 'number' && Number.isFinite(m.motion.expand.staggerMs)
+						? Math.max(0, m.motion.expand.staggerMs)
+						: 0,
+				contentFadeFraction:
+					typeof m.motion?.expand?.contentFadeFraction === 'number' &&
+					Number.isFinite(m.motion.expand.contentFadeFraction)
+						? clamp(m.motion.expand.contentFadeFraction, 0, 1)
+						: 0.2,
+				shrinkStart:
+					typeof m.motion?.expand?.shrinkStart === 'number' && Number.isFinite(m.motion.expand.shrinkStart)
+						? clamp(m.motion.expand.shrinkStart, 0, 1)
+						: 0.35,
+				widenStart:
+					typeof m.motion?.expand?.widenStart === 'number' && Number.isFinite(m.motion.expand.widenStart)
+						? clamp(m.motion.expand.widenStart, 0, 1)
+						: 0.6,
+				outSpring: resolveSpring(m.motion?.expand?.outSpring, 220, 0.7),
+				inSpring: resolveSpring(m.motion?.expand?.inSpring, 220, 1.0)
+			}
+		},
 		icons: { family: iconFamily, weight: iconWeight, fill: iconFill, gtkTheme, cursorTheme, cursorSize },
 		chrome: { elevation, topology }
 	};
@@ -682,7 +944,7 @@ export function compileThemeManifestLayers(
 			| 'warning'
 			| 'info'
 		>
-	>,
+	> & { success?: string },
 	hasCustomCss: boolean
 ): CompiledThemeManifestLayers {
 	const r = axes.shape.radius;
@@ -695,7 +957,7 @@ export function compileThemeManifestLayers(
 
 	// Perceptual OKLCH surface elevation steps (auto-adapts direction for dark vs light bg)
 	const bgIsLight = relativeLuminance(pal.bg) > 0.45;
-	const successColor = bgIsLight ? '#15803d' : '#4ade80';
+	const successColor = pal.success || (bgIsLight ? '#15803d' : '#4ade80');
 	const dir = bgIsLight ? -1 : 1;
 	const surf1 = stepSurface(pal.surface, dir * 0.03);
 	const surf2 = stepSurface(pal.surface, dir * 0.06);
@@ -770,6 +1032,9 @@ export function compileThemeManifestLayers(
 		`@define-color accent_color ${pal.secondary};`,
 		`@define-color accent_bg_color ${pal.primary};`,
 		`@define-color accent_fg_color ${onPrimarySolved};`,
+		`@define-color shell_primary ${pal.primary};`,
+		`@define-color shell_secondary ${pal.secondary};`,
+		`@define-color shell_primary_container ${pal.primaryContainer};`,
 		`@define-color window_bg_color ${pal.bg};`,
 		`@define-color window_fg_color ${pal.fg};`,
 		`@define-color view_bg_color ${pal.bg};`,
@@ -786,6 +1051,17 @@ export function compileThemeManifestLayers(
 		`@define-color shell_success ${successColor};`,
 		`:root {`,
 		`\t--sauce-material-opacity: ${axes.material.opacity};`,
+		`\t--sauce-material-tint-alpha: ${axes.material.tintAlpha};`,
+		`\t--sauce-optics-refraction: ${axes.material.optics.refraction};`,
+		`\t--sauce-optics-dispersion: ${axes.material.optics.dispersion};`,
+		`\t--sauce-merge-travel-radius: ${axes.material.optics.merge.travelRadius}px;`,
+		`\t--sauce-press-scale: ${axes.motion.press.scale};`,
+		`\t--sauce-press-neighbor-shove: ${axes.motion.press.neighborShove ? 1 : 0};`,
+		`\t--sauce-press-release-threshold: ${axes.motion.press.releaseThreshold};`,
+		`\t--sauce-expand-stagger-ms: ${axes.motion.expand.staggerMs}ms;`,
+		`\t--sauce-expand-content-fade: ${axes.motion.expand.contentFadeFraction};`,
+		`\t--sauce-expand-shrink-start: ${axes.motion.expand.shrinkStart};`,
+		`\t--sauce-expand-widen-start: ${axes.motion.expand.widenStart};`,
 		`\t--sauce-material-sheen: ${axes.material.sheen};`,
 		`\t--sauce-material-glow: ${axes.material.glow};`,
 		`\t--sauce-stroke-width: ${axes.stroke.width}px;`,
@@ -840,7 +1116,7 @@ export function compileThemeManifestLayers(
 		`\t--shell-radius-card: ${rCard}px;`,
 		`\t--shell-radius-popover: ${rPop}px;`,
 		`\t--shell-radius-modal: ${rPop}px;`,
-		`\t--shell-radius-bar: ${axes.chrome.topology === 'attached' ? 0 : Math.min(13, rPill)}px;`,
+		`\t--shell-radius-bar: ${axes.chrome.topology === 'attached' ? 0 : axes.shape.corner === 'stadium' ? rPill : Math.min(13, rPill)}px;`,
 		`\t--shell-radius-pill: ${rPill}px;`,
 		`\t--shell-radius-control: ${rCtrl}px;`,
 		`\t--shell-radius-chip: ${rChip}px;`,
@@ -973,17 +1249,6 @@ export function compileThemeManifestLayers(
 			`\t--shell-border: ${borderColor};`,
 			`\t--shell-border-strong: ${borderStrong};`,
 			`\t--shell-outline: ${borderStrong};`,
-			`\t--shell-error: ${pal.error};`,
-			`\t--shell-danger: ${pal.error};`,
-			`\t--shell-danger-bg: color-mix(in srgb, ${pal.error} 18%, transparent);`,
-			`\t--shell-warn: ${pal.warning};`,
-			`\t--shell-warning: ${pal.warning};`,
-			`\t--shell-warn-bg: color-mix(in srgb, ${pal.warning} 18%, transparent);`,
-			`\t--shell-success: ${bgIsLight ? '#15803d' : '#4ade80'};`,
-			`\t--shell-good: ${bgIsLight ? '#15803d' : '#4ade80'};`,
-			`\t--shell-success-bg: color-mix(in srgb, ${bgIsLight ? '#15803d' : '#4ade80'} 18%, transparent);`,
-			`\t--shell-info: ${pal.info};`,
-			`\t--shell-info-bg: color-mix(in srgb, ${pal.info} 18%, transparent);`,
 			`\t--shell-focus-ring: ${pal.primary};`,
 			hasMicroGrid
 				? `\t--shell-glass-sheen: ${microGridBg};`
@@ -999,6 +1264,21 @@ export function compileThemeManifestLayers(
 		);
 	}
 
+	// Always emit semantic status tokens from theme.json palette (even when theme has custom CSS)
+	lines.push(
+		`\t--shell-error: ${pal.error};`,
+		`\t--shell-danger: ${pal.error};`,
+		`\t--shell-danger-bg: color-mix(in srgb, ${pal.error} 18%, transparent);`,
+		`\t--shell-warn: ${pal.warning};`,
+		`\t--shell-warning: ${pal.warning};`,
+		`\t--shell-warn-bg: color-mix(in srgb, ${pal.warning} 18%, transparent);`,
+		`\t--shell-success: ${successColor};`,
+		`\t--shell-good: ${successColor};`,
+		`\t--shell-success-bg: color-mix(in srgb, ${successColor} 18%, transparent);`,
+		`\t--shell-info: ${pal.info};`,
+		`\t--shell-info-bg: color-mix(in srgb, ${pal.info} 18%, transparent);`
+	);
+
 	lines.push(`}`);
 
 	const varsCss = lines.filter(Boolean).join('\n') + '\n';
@@ -1012,8 +1292,39 @@ export function compileThemeManifestLayers(
 		`}`,
 		`.mat-icon.filled {`,
 		`\tfont-variation-settings: "FILL" ${activeFill}, "wght" ${axes.icons.weight}, "GRAD" 0, "opsz" 24;`,
-		`}`
+		`}`,
+		// Generic cross-module surface & control contracts (see `SHELL_CONTRACT_CSS`)
+		SHELL_CONTRACT_CSS
 	);
+
+	// Semantic palette tone classes on active badges & resting controls (zero theme hardcoding)
+	const semanticTones: ReadonlyArray<readonly [string, string]> = [
+		['info', 'var(--shell-info)'],
+		['secondary', 'var(--shell-secondary)'],
+		['success', 'var(--shell-success)'],
+		['warning', 'var(--shell-warning)'],
+		['danger', 'var(--shell-danger)']
+	];
+	for (const [toneName, cssVar] of semanticTones) {
+		const selectors = [
+			`.tile-icon-circle.on.tone-${toneName} .mat-icon`,
+			`button.tile-icon-circle.on.tone-${toneName} .mat-icon`,
+			`.tile-capsule-slider-host .tile-icon-circle.tone-${toneName} .mat-icon`,
+			`.tile-capsule-slider-host button.tile-icon-circle.tone-${toneName} .mat-icon`,
+			`button.tile.tone-${toneName}.active .mat-icon`
+		];
+		if (axes.emphasis.semanticIcons === 'always') {
+			selectors.push(
+				`button.tile.tone-${toneName} .mat-icon`,
+				`button.tile.tone-${toneName}:not(.active-tint):not(.active) .mat-icon`
+			);
+		}
+		ruleLines.push(
+			`${selectors.join(',\n')} {`,
+			`\tcolor: ${cssVar};`,
+			`}`
+		);
+	}
 
 	// SegmentedControl active tab text contrast when emphasis is underline / border / left-bar (not filled pill)
 	if (axes.emphasis.active === 'underline' || axes.emphasis.active === 'border' || axes.emphasis.active === 'left-bar') {
@@ -1227,7 +1538,13 @@ export function deepMergeManifest(base: ThemeManifest, patch: Partial<ThemeManif
 			? {
 					...mergeObj(base.material, patch.material),
 					blur: mergeObj(base.material?.blur, patch.material?.blur),
-					texture: mergeObj(base.material?.texture, patch.material?.texture)
+					texture: mergeObj(base.material?.texture, patch.material?.texture),
+					optics: mergeObj(base.material?.optics, patch.material?.optics)
+						? {
+								...mergeObj(base.material?.optics, patch.material?.optics),
+								merge: mergeObj(base.material?.optics?.merge, patch.material?.optics?.merge)
+							}
+						: undefined
 				}
 			: undefined,
 		shape: mergeObj(base.shape, patch.shape),
@@ -1236,7 +1553,13 @@ export function deepMergeManifest(base: ThemeManifest, patch: Partial<ThemeManif
 		emphasis: mergeObj(base.emphasis, patch.emphasis),
 		density: mergeObj(base.density, patch.density),
 		typography: mergeObj(base.typography, patch.typography),
-		motion: mergeObj(base.motion, patch.motion),
+		motion: mergeObj(base.motion, patch.motion)
+			? {
+					...mergeObj(base.motion, patch.motion),
+					press: mergeObj(base.motion?.press, patch.motion?.press),
+					expand: mergeObj(base.motion?.expand, patch.motion?.expand)
+				}
+			: undefined,
 		icons: mergeObj(base.icons, patch.icons),
 		chrome: mergeObj(base.chrome, patch.chrome),
 		wallpaper: mergeObj(base.wallpaper, patch.wallpaper),

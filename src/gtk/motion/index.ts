@@ -1567,3 +1567,23 @@ export function animateMount(
 		};
 	};
 }
+
+export {
+	MAX_GLASS_GROUP_SHAPES,
+	GSK_GLASS_GROUP_GLSL,
+	springFromSpec,
+	readGlassGroupThemeConfig,
+	interpolateCornerAnchor,
+	interpolateBevelAnchor,
+	computeTravelMergeRadius,
+	remapExpansionPhases,
+	solvePressRowLayout,
+	getGlassGroupGLShader,
+	createGlassGroupController,
+	attachGlassGroupPressRow,
+	type GlassSpringSpec,
+	type GlassGroupThemeConfig,
+	type GlassShapeState,
+	type ExpansionPhases,
+	type GlassGroupController
+} from './glass-group.js';

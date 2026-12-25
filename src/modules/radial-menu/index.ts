@@ -236,7 +236,7 @@ export const radialMenuModule: ModuleBehavior<RadialMenuConfig> = {
 				icon: 'donut_large',
 				order: 26,
 				keywords: ['pie', 'pen', 'launcher3'],
-				relatedPages: ['workspace/corner-deck', 'workspace/launcher']
+				relatedPages: ['workspace/panels', 'workspace/launcher']
 			}
 		],
 		groups: [

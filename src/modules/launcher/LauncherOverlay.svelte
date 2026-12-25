@@ -26,9 +26,14 @@
 		createModalTransition,
 		dismissTopmostSurface,
 		getA11yStore,
+		getLayerOverride,
+		LayerSurface,
 		MatIcon,
 		measureBounds,
-		useMonitorMetrics
+		registerLayer,
+		resolveLayer,
+		useMonitorMetrics,
+		type LayerEdge
 	} from '#ui';
 	import { resolveIRColor } from './icons.ts';
 	import {
@@ -144,33 +149,50 @@
 			: vicinaeCfg?.launcher_window.compact_mode.enabled !== false
 	);
 	const showFooter = $derived(typeof liveCfg.showFooter === 'boolean' ? liveCfg.showFooter : false);
-	const screenPosition = $derived<'center' | 'top' | 'bottom-left'>(
-		overlayState.positionOverride ??
-			(liveCfg.position === 'center'
-				? 'center'
-				: liveCfg.position === 'bottom-left'
-					? 'bottom-left'
-					: 'top')
+	const launcherLayerOv = $derived(getLayerOverride('launcher.overlay'));
+	const launcherLayerSpec = $derived(resolveLayer('launcher.overlay'));
+
+	function anchorToPosition(anchor: readonly LayerEdge[]): 'center' | 'top' | 'top-left' | 'bottom-left' {
+		const s = new Set(anchor);
+		if (s.has('top') && s.has('left') && !s.has('right') && !s.has('bottom')) return 'top-left';
+		if (s.has('bottom') && s.has('left') && !s.has('right') && !s.has('top')) return 'bottom-left';
+		if (s.has('top') && !s.has('bottom')) return 'top';
+		return 'center';
+	}
+
+	const defaultAnchor = $derived<readonly LayerEdge[]>(
+		liveCfg.position === 'center'
+			? []
+			: liveCfg.position === 'bottom-left'
+				? ['bottom', 'left']
+				: ['top']
 	);
-	const isStartMenu = $derived(screenPosition === 'bottom-left');
+
+	const screenPosition = $derived<'center' | 'top' | 'top-left' | 'bottom-left'>(
+		overlayState.positionOverride ??
+			(launcherLayerOv?.anchor !== undefined
+				? anchorToPosition(launcherLayerOv.anchor)
+				: liveCfg.position === 'center'
+					? 'center'
+					: liveCfg.position === 'bottom-left'
+						? 'bottom-left'
+						: 'top')
+	);
+	const isTopStart = $derived(screenPosition === 'top-left');
+	const isStartMenu = $derived(screenPosition === 'bottom-left' || isTopStart);
 	const searchBarBottom = $derived(
 		liveCfg.searchPosition === 'bottom'
 			? true
 			: liveCfg.searchPosition === 'top'
 				? false
-				: isStartMenu
+				: screenPosition === 'bottom-left'
 	);
 
-	const cornerDeckCfg = $derived.by(() => {
-		void settingsRev;
-		return resolvedCtx?.getActiveModules?.().find((m) => m.id === 'corner-deck')?.config as
-			| { height?: number; marginBottom?: number; marginSide?: number }
-			| undefined;
-	});
-	const startBtnSize = $derived(Number(cornerDeckCfg?.height ?? 46));
-	const startInnerSize = $derived(Math.max(36, startBtnSize - 2));
-	const startMarginLeft = $derived(Number(cornerDeckCfg?.marginSide ?? 16));
-	const startMarginBottom = $derived(Number(cornerDeckCfg?.marginBottom ?? 0));
+	// Caller-supplied pure geometry (launcher knows nothing about bars or panels).
+	const startBtnSize = $derived(Number(overlayState.anchorOverride?.size ?? 46));
+	const startInnerSize = $derived(Math.max(28, startBtnSize - 2));
+	const startMarginLeft = $derived(Number(overlayState.anchorOverride?.marginSide ?? 12));
+	const startMarginEdge = $derived(Number(overlayState.anchorOverride?.marginEdge ?? 8));
 
 	// Native 2-stage GTK4 Revealer choreography for bottom-left start menu:
 	// 1. Search bar slides purely rightward from the 46x46 button.
@@ -178,10 +200,9 @@
 	let startBarRevealed = $state(false);
 	let startBodyMounted = $state(false);
 	let startBodyRevealed = $state(false);
-	let startScrimReady = $state(false);
 	let closingFromExpanded = $state(false);
 	let startRevealFrameCancel: (() => void) | null = null;
-	type TimerKey = 'choreo' | 'scrim' | 'refresh' | 'rootSearch' | 'throttle';
+	type TimerKey = 'choreo' | 'refresh' | 'rootSearch' | 'throttle';
 	const timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout>>> = {};
 
 	function clearTimer(key: TimerKey) {
@@ -206,7 +227,6 @@
 			startRevealFrameCancel = null;
 		}
 		clearTimer('choreo');
-		clearTimer('scrim');
 	}
 
 	function clearAllTimers() {
@@ -220,7 +240,6 @@
 		startBarRevealed = false;
 		startBodyRevealed = false;
 		startBodyMounted = false;
-		startScrimReady = false;
 	}
 
 	function closeDropdown() {
@@ -247,20 +266,27 @@
 	});
 
 	const monMetrics = useMonitorMetrics({ getMonitor: () => monitor });
-	const dialogWidth = $derived.by(() => {
+	const fallbackDialogW = $derived.by(() => {
 		const cfgW = Number(liveCfg.width);
-		const targetW =
-			Number.isFinite(cfgW) && cfgW >= 400 ? Math.round(cfgW) : (vicinaeCfg?.launcher_window.width ?? 770);
+		return Number.isFinite(cfgW) && cfgW >= 400 ? Math.round(cfgW) : (vicinaeCfg?.launcher_window.width ?? 770);
+	});
+	const fallbackDialogH = $derived.by(() => {
+		const cfgH = Number(liveCfg.height);
+		return Number.isFinite(cfgH) && cfgH >= 280 ? Math.round(cfgH) : (vicinaeCfg?.launcher_window.height ?? 480);
+	});
+	const dialogWidth = $derived.by(() => {
+		const layerW = launcherLayerSpec.width;
+		const targetW = typeof layerW === 'number' && Number.isFinite(layerW) && layerW >= 400 ? Math.round(layerW) : fallbackDialogW;
 		return monMetrics.dialogWidth(targetW, 320, 32);
 	});
 	const startDialogWidth = $derived(Math.max(360, Math.round(dialogWidth * 0.8)));
 	const activeDialogWidth = $derived(isStartMenu ? startDialogWidth : dialogWidth);
 
 	const expandedHeight = $derived.by(() => {
-		const cfgH = Number(liveCfg.height);
-		return Number.isFinite(cfgH) && cfgH >= 280
-			? Math.round(cfgH)
-			: (vicinaeCfg?.launcher_window.height ?? 480);
+		const layerH = launcherLayerSpec.height;
+		return typeof layerH === 'number' && Number.isFinite(layerH) && layerH >= 280
+			? Math.round(layerH)
+			: fallbackDialogH;
 	});
 
 	let overlayState = $state(getLauncherState());
@@ -791,7 +817,6 @@
 					resolvedCtx?.emit('launcher:surface', { visible: true });
 					if (isReducedMotion()) {
 						startBarRevealed = true;
-						startScrimReady = true;
 						if (!isCompacted) {
 							startBodyMounted = true;
 							startBodyRevealed = true;
@@ -801,7 +826,7 @@
 							startRevealFrameCancel();
 							startRevealFrameCancel = null;
 						}
-						// Prime 3 swapchain frames while sitting pixel-identical over the 46x46 button
+						// Prime 3 swapchain frames while sitting pixel-identical over the launcher button
 						// so Mesa buffers are warm before the rightward GtkRevealer clock begins.
 						let primed = 0;
 						startRevealFrameCancel = onFrame(dialogWidget ?? null, () => {
@@ -817,9 +842,6 @@
 							startRevealFrameCancel = null;
 							startBarRevealed = true;
 							clearStartChoreo();
-							setTimer('scrim', scaleDuration(240), () => {
-								if (isOpen && isStartMenu) startScrimReady = true;
-							});
 							if (!isCompacted) {
 								setTimer('choreo', scaleDuration(110), () => {
 									if (isOpen && !isCompacted) {
@@ -910,7 +932,6 @@
 					results = [];
 					expandedFromCompact = false;
 				}
-				startScrimReady = false;
 				if (isStartMenu && windowVisible) {
 					const wasExpanded = startBodyMounted || startBodyRevealed || !isCompacted;
 					closingFromExpanded = wasExpanded;
@@ -1637,7 +1658,7 @@
 		krunner: 'KRunner', script: 'Script', rofi: 'Rofi', web: 'Web'
 	};
 	const dialogHalign = $derived(isStartMenu ? 'start' : 'center');
-	const dialogValign = $derived(screenPosition === 'center' ? 'center' : isStartMenu ? 'end' : 'start');
+	const dialogValign = $derived(screenPosition === 'center' ? 'center' : screenPosition === 'bottom-left' ? 'end' : 'start');
 	const dialogMarginTop = $derived(screenPosition === 'center' || isStartMenu ? 0 : isTablet ? 40 : 120);
 	const rootListWidth = $derived(Math.min(330, Math.round(activeDialogWidth * 0.43)));
 
@@ -1753,6 +1774,44 @@
 			detail: selectedListItem?.detail ?? null
 		};
 	});
+	let launcherWinCleanup: (() => void) | null = null;
+	function handleLauncherWinBind(w: any | null): void {
+		launcherWinCleanup?.();
+		launcherWinCleanup = null;
+		if (!w) return;
+		const ret = modalTransition.attachWindow({ widget: w } as any);
+		if (typeof ret === 'function') launcherWinCleanup = ret;
+	}
+
+	$effect(() => {
+		const initW = fallbackDialogW;
+		const initH = fallbackDialogH;
+		const initAnchor = defaultAnchor;
+		return registerLayer('launcher.overlay', {
+			label: 'Launcher',
+			description: 'Command palette and expandable start-menu launcher overlay',
+			icon: 'search',
+			group: 'Overlays',
+			ownerModuleId: 'launcher',
+			relatedPage: 'workspace/launcher',
+			supportsWidth: true,
+			supportsHeight: true,
+			widthRange: { min: 520, max: 1100, step: 10 },
+			heightRange: { min: 320, max: 760, step: 20 },
+			defaults: {
+				layer: 'overlay',
+				anchor: initAnchor,
+				margin: { top: 0, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'exclusive',
+				inputMode: 'full',
+				transition: 'auto',
+				durationMs: 185,
+				width: initW,
+				height: initH
+			}
+		});
+	});
 </script>
 
 {#snippet scrimButton()}
@@ -1769,55 +1828,37 @@
 {/snippet}
 
 {#if windowVisible}
-{#if isStartMenu && startScrimReady}
-<window
-	class="lnch-window lnch-scrim-window no-blur"
-	layer="top"
-	anchor={['top', 'bottom', 'left', 'right']}
-	exclusivity="ignore"
-	keymode="none"
-	namespace="shell-launcher-scrim"
-	{monitor}
-	visible={true}
-	title="Launcher Scrim"
->
-	{@render scrimButton()}
-</window>
-{/if}
-<window
-	class="lnch-window"
-	layer="overlay"
-	anchor={isStartMenu ? ['bottom', 'left'] : ['top', 'bottom', 'left', 'right']}
-	layer-margin-left={isStartMenu ? startMarginLeft : 0}
-	layer-margin-bottom={isStartMenu ? startMarginBottom : 0}
-	exclusivity="ignore"
-	keymode={isOpen ? 'exclusive' : 'none'}
+<LayerSurface
+	id="launcher.overlay"
 	namespace="shell-launcher"
-	{monitor}
-	visible={true}
 	title="Launcher"
-	{@attach modalTransition.attachWindow}
+	windowClass="lnch-window"
+	anchorOverride={['top', 'bottom', 'left', 'right']}
+	keymodeOverride={isOpen ? 'exclusive' : 'none'}
+	defaults={{
+		layer: 'overlay',
+		anchor: ['top', 'bottom', 'left', 'right'],
+		margin: { top: 0, right: 0, bottom: 0, left: 0 },
+		exclusivity: 'ignore',
+		keymode: 'exclusive',
+		inputMode: 'full'
+	}}
+	{monitor}
+	onWindowBind={handleLauncherWinBind}
 	onkeydowncapture={handleKeyDownCapture}
 	onkeydown={handleKeyDown}
 >
 	<overlay hexpand={true} vexpand={true}>
-		{#if isStartMenu}
-			<box
-				width-request={startDialogWidth}
-				height-request={startBodyMounted ? expandedHeight : startBtnSize}
-			/>
-		{:else}
-			{@render scrimButton()}
-		{/if}
+		{@render scrimButton()}
 
 		<fixed
 			type="overlay"
 			overflow="visible"
 			halign={dialogHalign}
 			valign={dialogValign}
-			margin-top={dialogMarginTop}
-			margin-start={0}
-			margin-bottom={0}
+			margin-top={isTopStart ? startMarginEdge : dialogMarginTop}
+			margin-start={isStartMenu ? startMarginLeft : 0}
+			margin-bottom={isStartMenu && !isTopStart ? startMarginEdge : 0}
 			{@attach modalTransition.attachStage}
 		>
 		<box
@@ -1827,6 +1868,9 @@
 			class:closing={closing}
 			class:tablet-mode={isTablet}
 			class:start-menu={isStartMenu}
+			class:expanded={isStartMenu && startBodyMounted}
+			class:compact-anchor={isStartMenu && startBtnSize <= 36}
+			class:mid-anchor={isStartMenu && startBtnSize > 36 && startBtnSize <= 44}
 			overflow={isStartMenu ? 'hidden' : 'visible'}
 			orientation="vertical"
 			spacing={0}
@@ -1834,7 +1878,7 @@
 			onpointermovecapture={handleDialogPointerMove}
 			{@attach modalTransition.attachDialog}
 			{@attach ref((w) => (dialogWidget = w))}
-			{@attach blurTarget(isStartMenu ? 'bar' : 'modal')}
+			{@attach blurTarget(isStartMenu ? (startBodyMounted ? 'card' : 'pill') : 'modal')}
 			{@attach focusTrap({ active: () => isOpen })}
 		>
 			<!-- Vicinae 60px Flush Search Bar (Top or Bottom, configurable) -->
@@ -1856,7 +1900,7 @@
 			{#snippet searchFields()}
 				{#if showSearchBar}
 					<entry
-						class="lnch-input"
+						class="lnch-input shell-input-bare"
 						aria-label={searchPlaceholder}
 						width-chars={isStartMenu ? 1 : -1}
 						{@attach setup((w) => {
@@ -1968,7 +2012,7 @@
 								</box>
 							{:else}
 								<box hexpand={true} vexpand={true} halign="center" valign="center">
-									<MatIcon name="search" size={19} />
+									<MatIcon name="search" size={startBtnSize <= 36 ? 16 : startBtnSize <= 44 ? 18 : 19} />
 								</box>
 							{/if}
 						</box>
@@ -2487,9 +2531,9 @@
 				type="overlay"
 				halign={dialogHalign}
 				valign={dialogValign}
-				margin-top={dialogMarginTop}
-				margin-start={0}
-				margin-bottom={0}
+				margin-top={isTopStart ? startMarginEdge : dialogMarginTop}
+				margin-start={isStartMenu ? startMarginLeft : 0}
+				margin-bottom={isStartMenu && !isTopStart ? startMarginEdge : 0}
 				width-request={activeDialogWidth}
 				height-request={expandedHeight}
 			>
@@ -2555,5 +2599,5 @@
 			</box>
 		{/if}
 	</overlay>
-</window>
+</LayerSurface>
 {/if}

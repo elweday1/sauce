@@ -19,6 +19,7 @@
 		config,
 		active = false,
 		orientation = 'horizontal',
+		popoverPosition = 'bottom',
 		onOpenPanel,
 		onTogglePanel,
 		audio: audioProp,
@@ -29,6 +30,7 @@
 		config?: Partial<PrivacyModuleConfig>;
 		active?: boolean;
 		orientation?: 'horizontal' | 'vertical';
+		popoverPosition?: 'top' | 'bottom' | 'left' | 'right';
 		onOpenPanel?: () => void;
 		onTogglePanel?: () => void;
 		audio?: AudioContract | null;
@@ -263,6 +265,7 @@
 		bind:open={popoverOpen}
 		class={['priv-pill', { 'icon-only': activeCount === 1 }]}
 		{active}
+		{popoverPosition}
 		ariaLabel={`Privacy indicators: ${statusSummary}`}
 		tooltip={active || popoverOpen ? '' : `${statusSummary} (Click: Details · Right-click or long-press: Quick Actions)`}
 		onOpenPanel={delegateOpen}

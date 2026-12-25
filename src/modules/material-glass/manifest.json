@@ -1,0 +1,15 @@
+{
+  "id": "material-glass",
+  "kind": "ui-host",
+  "role": "feature",
+  "runtime": "ui",
+  "meta": {
+    "label": "Material Glass Stage",
+    "icon": "auto_awesome",
+    "description": "Standalone GTK4/GSK smooth-union SDF glass stage implementing Rahkeen/MaterialGlass optics and spring choreography",
+    "mountPriority": "deferred"
+  },
+  "optional": {
+    "capabilities": []
+  }
+}

@@ -7,6 +7,7 @@
 		ContextMenu,
 		contextMenuTrigger,
 		createRetainedValue,
+		SurfaceFrame,
 		type ContextMenuApi,
 		type ContextMenuItem,
 		type RetainedValueStore
@@ -134,7 +135,9 @@
 </script>
 
 {#if visible}
+	<SurfaceFrame class="shell-pill-frame" active={Boolean(ctxMenu?.isOpen?.())} hexpand={false} vexpand={false} valign="center">
 	<button
+		type="child"
 		{@attach ref((w) => (pillWidget = w))}
 		class="shell-pill kbd-pill"
 		class:active={Boolean(ctxMenu?.isOpen?.())}
@@ -154,4 +157,5 @@
 		<ContextMenu items={() => menuItems} label="Choose keyboard layout" onbind={(api) => (ctxMenu = api)} />
 		<label class="shell-num kbd-code">{shortCode}</label>
 	</button>
+	</SurfaceFrame>
 {/if}

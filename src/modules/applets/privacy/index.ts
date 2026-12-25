@@ -1,6 +1,6 @@
 import type { AudioContract, CompositorContract, LocationContract } from './deps.types.ts';
 import { createModuleSlot, defineSettings, owned, parseBoolOption, type ModuleBehavior } from '#host';
-import { compileStyleRules, createConfigRevision, getSharedWmBusClient } from '#ui';
+import { compileStyleRules, createConfigRevision, getSharedWmBusClient, registerGlance } from '#ui';
 
 export const { configRevision, watchModuleConfig } = createConfigRevision();
 
@@ -23,6 +23,37 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 	start(ctx) {
 		slot.bind(ctx);
 		watchModuleConfig(ctx);
+		const stopGlance = registerGlance('privacy', {
+			glance: () => {
+				const audio = ctx.useOptional<AudioContract>('audio');
+				const comp =
+					ctx.useOptional<CompositorContract>('compositor') ??
+					(getSharedWmBusClient(ctx) as unknown as CompositorContract | undefined);
+				const location = ctx.useOptional<LocationContract>('location');
+				const p = audio?.privacy;
+				const casts = comp?.screencast?.casts ?? [];
+				const hasCast = casts.some((c) => c.isActive || c.isDynamicTarget);
+				const anyActive = Boolean(
+					p?.micActive ||
+						p?.cameraActive ||
+						p?.cameraBlocked ||
+						p?.screenShareActive ||
+						p?.screenBlocked ||
+						hasCast ||
+						location?.inUse ||
+						location?.blocked
+				);
+				return {
+					icon: 'verified_user',
+					tone: anyActive ? 'warning' : undefined,
+					active: anyActive,
+					available: anyActive,
+					preferStrip: true,
+					tooltip: anyActive ? 'Privacy sensors active' : 'No active sensors'
+				};
+			}
+		});
+		return () => stopGlance();
 	},
 	surfaces: {
 		pill: () => import('./PrivacyPill.svelte').then((m) => m.default),

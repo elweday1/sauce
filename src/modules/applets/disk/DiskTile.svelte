@@ -64,6 +64,7 @@
 	{span}
 	{rowSpan}
 	icon={unhealthyCount > 0 ? 'warning' : removableCount > 0 ? 'usb' : 'hard_drive'}
+	tone={isDanger ? 'danger' : isWarn ? 'warning' : 'info'}
 	iconClass={isDanger ? 'shell-danger-icon' : isWarn ? 'shell-warn-icon' : ''}
 	title="Storage"
 	shortTitle={rootMount ? `${rootPct}%` : 'Disk'}

@@ -89,11 +89,12 @@
 		{span}
 		{rowSpan}
 		{icon}
-		iconFilled={battery.charging || Boolean(session?.idleInhibited)}
+		tone="success"
+		iconFilled={battery.charging}
 		title={battery.present ? `Battery ${pct}%` : 'AC Power'}
 		shortTitle={battery.present ? `${pct}%` : 'AC'}
 		{subtitle}
-		active={battery.charging || Boolean(session?.idleInhibited)}
+		active={battery.charging}
 		{expanded}
 		actionTooltip={canCycleProfiles ? 'Cycle Power Profile' : 'Toggle Keep Awake'}
 		tooltip={battery.present ? `Battery ${pct}% · ${subtitle}` : `AC Power · ${subtitle}`}

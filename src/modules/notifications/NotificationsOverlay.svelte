@@ -30,8 +30,11 @@
 		clearGskSnapshotFunc,
 		getA11yStore,
 		gskFillRoundedRect,
+		LayerSurface,
 		MatIcon,
 		OverlayShell,
+		registerLayer,
+		resolveLayer,
 		sampleWidgetPalette,
 		setGskSnapshotFunc,
 		UndoToast,
@@ -64,12 +67,62 @@
 	const inputMode = $derived(notifStore.getInputMode(ctx));
 	const session = $derived(notifStore.getSession(ctx));
 
+	let overlayWinCleanup: (() => void) | null = null;
+	function handleOverlayWinBind(w: any | null): void {
+		overlayWinCleanup?.();
+		overlayWinCleanup = null;
+		if (w) {
+			const ret = attachOverlayWindow({ widget: w } as any);
+			if (typeof ret === 'function') overlayWinCleanup = ret;
+		}
+	}
+
 	const a11yStore = getA11yStore();
 	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 	const isSessionPaused = $derived(
 		Boolean(session?.locked || session?.dpmsOff || session?.suspended)
 	);
 	const privacyMasked = $derived(Boolean(notifs?.privacyMask || session?.locked));
+
+	$effect(() =>
+		registerLayer('notifications.popups', {
+			label: 'Notification Banners',
+			description: 'Live popup toast stack for incoming notifications',
+			icon: 'notifications',
+			group: 'Notifications',
+			ownerModuleId: 'notifications',
+			relatedPage: 'workspace/notifications',
+			supportsTimeout: true,
+			defaults: {
+				layer: 'top',
+				anchor: ['top', 'right'],
+				margin: { top: 20, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'none',
+				inputMode: 'full',
+				transition: 'slide',
+				durationMs: 220,
+				timeoutMs: 5000
+			}
+		})
+	);
+
+	const notifLayerSpec = $derived(resolveLayer('notifications.popups'));
+	const notifDurationMs = $derived(notifLayerSpec.transition === 'none' ? 0 : notifLayerSpec.durationMs || 180);
+	const notifRevealUp = $derived<'none' | 'crossfade' | 'slide-up'>(
+		notifLayerSpec.transition === 'none'
+			? 'none'
+			: notifLayerSpec.transition === 'fade'
+				? 'crossfade'
+				: 'slide-up'
+	);
+	const notifRevealDown = $derived<'none' | 'crossfade' | 'slide-down'>(
+		notifLayerSpec.transition === 'none'
+			? 'none'
+			: notifLayerSpec.transition === 'fade'
+				? 'crossfade'
+				: 'slide-down'
+	);
 
 	const maxVisibleGroups = $derived.by(() => {
 		void cfgRev.value;
@@ -682,18 +735,23 @@
 
 <!-- Live Popup Banners Overlay -->
 {#if allGroups.length > 0 || notifStore.undoVisible}
-	<window
-		{@attach attachOverlayWindow}
-		class={['shell-notif-popups-window', { 'tablet-mode': isTablet }]}
+	<LayerSurface
+		id="notifications.popups"
 		namespace="shell-notifications"
-		layer={hasCriticalPopup || hasReplyPopup ? 'overlay' : 'top'}
-		anchor="top right"
-		layer-margin-top={20}
-		layer-margin-right={0}
-		exclusivity="ignore"
-		keymode={hasReplyPopup ? 'on-demand' : 'none'}
+		windowClass={['shell-notif-popups-window', { 'tablet-mode': isTablet }]}
+		layerOverride={hasCriticalPopup || hasReplyPopup ? 'overlay' : undefined}
+		keymodeOverride={hasReplyPopup ? 'on-demand' : undefined}
+		defaults={{
+			layer: 'top',
+			anchor: ['top', 'right'],
+			margin: { top: 20, right: 0, bottom: 0, left: 0 },
+			exclusivity: 'ignore',
+			keymode: 'none',
+			inputMode: 'full'
+		}}
 		{monitor}
 		decorated={false}
+		onWindowBind={handleOverlayWinBind}
 	>
 		<box
 			class={['np-window-pad', { 'np-stack-unfurled': stackHovered || visibleGroups.length <= 1 }]}
@@ -763,8 +821,8 @@
 					{#if isMulti}
 						<revealer
 							reveal-child={!isGroupExpanded}
-							transition-type="slide-up"
-							transition-duration={scaleDuration(180)}
+							transition-type={notifRevealUp}
+							transition-duration={scaleDuration(notifDurationMs)}
 						>
 							<button
 								class="np-stack-peek-btn"
@@ -783,8 +841,8 @@
 
 						<revealer
 							reveal-child={isGroupExpanded}
-							transition-type="slide-down"
-							transition-duration={scaleDuration(180)}
+							transition-type={notifRevealDown}
+							transition-duration={scaleDuration(notifDurationMs)}
 						>
 							<box orientation="vertical" spacing={6} margin-top={6}>
 								{#each tailItems as tailItem, idx (tailItem.id)}
@@ -859,7 +917,7 @@
 				</box>
 			{/if}
 		</box>
-	</window>
+	</LayerSurface>
 {/if}
 
 <!-- Standalone Notification Center Drawer (when toggled without a bar pill) -->

@@ -800,12 +800,6 @@ test('M3. createModalTransition uses monotonic VSync clock, scales durations, an
 test('M4. Source and CSS motion polish invariants hold across all core surfaces', () => {
 	const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-	// SharedPopoverHost uses animatePopover + conditional CROSSFADE only while open
-	const popHost = read('src/modules/bar/SharedPopoverHost.svelte');
-	assert.match(popHost, /animatePopover\(/);
-	assert.match(popHost, /set_visible_child_full/);
-	assert.match(popHost, /CROSSFADE/);
-
 	// LauncherOverlay migrated to createModalTransition (no legacy manual timers)
 	const launcher = read('src/modules/launcher/LauncherOverlay.svelte');
 	assert.match(launcher, /createModalTransition\(/);

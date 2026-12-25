@@ -11,17 +11,19 @@
 	import { shortcut } from '../lib/a11y.ts';
 	import { dismissTopmostSurface } from '../lib/dismiss-policy.ts';
 	import { resolveSlot } from '../lib/slots.svelte.ts';
+	import type { Action, Toggle } from '../lib/glance.svelte.ts';
 	import { setup } from '../lib/surface.ts';
 	import MatIcon from './Icon.svelte';
 	import PanelScroll from './PanelScroll.svelte';
 	import PopoverHeader from './PopoverHeader.svelte';
 	import StatusBanner, { type StatusBannerTone } from './StatusBanner.svelte';
+	import SurfaceButton from './SurfaceButton.svelte';
 	import {
 		POPOVER_WIDTH_COMPACT,
 		POPOVER_WIDTH_WIDE,
 		popoverMaxBodyHeight
 	} from '../lib/popover-metrics.ts';
-	import { usePresentation } from '../lib/presentation.ts';
+	import { useEmbeddedChrome, usePresentation, useViewHeaderSink } from '../lib/presentation.ts';
 
 	export interface PanelShellBanner {
 		readonly message: string;
@@ -58,6 +60,8 @@
 		onClose,
 		onclose,
 		onbind,
+		actionItems = [],
+		toggle,
 		headerActions,
 		top,
 		children,
@@ -91,6 +95,11 @@
 		onClose?: () => void;
 		onclose?: () => void;
 		onbind?: (widget: any | null) => void;
+		/** Header actions as data (rendered by whoever owns the header). */
+		actionItems?: readonly Action[];
+		/** Header master switch as data. */
+		toggle?: Toggle;
+		/** @deprecated Opaque header buttons — prefer `actionItems` / `toggle`. */
 		headerActions?: Snippet;
 		top?: Snippet;
 		children: Snippet;
@@ -98,7 +107,17 @@
 	} = $props();
 
 	const inheritedPresentation = usePresentation();
+	const isChromeless = useEmbeddedChrome();
+	const headerSink = useViewHeaderSink();
 	const resolvedMode = $derived<PresentationMode>(presentation ?? inheritedPresentation);
+	/** The host renders this view's header from data; we draw none. */
+	const hostOwnsHeader = $derived(isChromeless && headerSink !== null);
+
+	$effect(() => {
+		if (!hostOwnsHeader || !headerSink) return;
+		headerSink({ title, subtitle: subtitle || undefined, icon: icon || undefined, toggle, actions: actionItems });
+		return () => headerSink(null);
+	});
 	const handleBack = $derived(onBack ?? onback);
 	const handleClose = $derived(onClose ?? onclose);
 	const resolvedShowBack = $derived(showBack ?? Boolean(handleBack && resolvedMode === 'subpage'));
@@ -146,15 +165,13 @@
 		{@render headerActions()}
 	{/if}
 	{#if showCloseButton && handleClose}
-		<button
-			class="shell-icon-btn sm"
-			focusable
-			aria-label={`Close ${title}`}
+		<SurfaceButton
+			ariaLabel={`Close ${title}`}
 			tooltip="Close (Esc)"
 			onclick={handleClose}
 		>
 			<MatIcon name="close" size={15} />
-		</button>
+		</SurfaceButton>
 	{/if}
 {/snippet}
 
@@ -164,7 +181,7 @@
 <box
 	{@attach attachPanel}
 	{@attach attachEscape}
-	class={['shell-panel-shell', className, { standalone: resolvedMode === 'standalone' }]}
+	class={['shell-panel-shell', className, { standalone: resolvedMode === 'standalone', 'embedded-chromeless': isChromeless }]}
 	orientation="vertical"
 	{spacing}
 	width-request={resolvedWidth}
@@ -172,13 +189,23 @@
 	accessible-role="region"
 	aria-label={ariaLabel || title}
 >
-	{#if showHeader}
+	{#if hostOwnsHeader}
+		{#if headerActions}
+			<!-- Legacy opaque buttons cannot travel as data; keep them as a compact toolbar. -->
+			<box class="shell-panel-inline-actions" spacing={6} halign="end" valign="center" hexpand>
+				{@render headerActions()}
+			</box>
+		{/if}
+	{:else if showHeader || isChromeless}
 		<PopoverHeader
 			{title}
 			{subtitle}
 			{icon}
-			showBack={resolvedShowBack}
+			compact={isChromeless}
+			showBack={!isChromeless && resolvedShowBack}
 			onback={handleBack}
+			{actionItems}
+			{toggle}
 			actions={headerActions || (showCloseButton && handleClose) ? combinedHeaderActions : undefined}
 		/>
 	{/if}

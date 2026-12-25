@@ -428,6 +428,7 @@
 						type="end"
 						class="bat-status-chip"
 						class:charging={battery.charging || isFull}
+						class:healthy={!isLow && !isCritical}
 						class:warn={isLow}
 						class:danger={isCritical}
 						spacing={5}
@@ -441,6 +442,7 @@
 				<progressbar
 					class="shell-progress bat-hero-bar"
 					class:charging={battery.charging || isFull}
+					class:healthy={!isLow && !isCritical}
 					class:warn={isLow}
 					class:danger={isCritical}
 					fraction={pct / 100}

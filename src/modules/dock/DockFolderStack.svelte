@@ -249,7 +249,7 @@
 
 <box class="dock-item-wrap" hexpand vexpand>
 	<button
-		class="dock-item dock-stack-btn"
+		class="dock-item dock-stack-btn shell-dock-item"
 		class:active={isOpen}
 		class:dock-recents-bounce={bounceActive}
 		hexpand
@@ -269,7 +269,7 @@
 		<box
 			class="dock-item-inner"
 			orientation={isVertical ? 'horizontal' : 'vertical'}
-			spacing={3}
+			spacing={2}
 			halign="center"
 			valign="center"
 		>
@@ -358,9 +358,7 @@
 				</fixed>
 			</overlay>
 
-			{#if position === 'bottom'}
-				<box class="dock-dots horizontal" halign="center" />
-			{:else if position === 'left'}
+			{#if position === 'left'}
 				<box class="dock-dots vertical" valign="center" />
 			{/if}
 		</box>

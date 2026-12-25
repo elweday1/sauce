@@ -129,6 +129,7 @@ export const DEFAULT_SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
 /** Stable host-owned built-in page IDs (rendered natively by the Settings window, not by modules). */
 export const BUILTIN_SETTINGS_PAGE_IDS = {
 	theme: 'look-and-feel/theme',
+	layers: 'workspace/layers',
 	modules: 'system/modules',
 	about: 'system/about'
 } as const;
@@ -144,6 +145,16 @@ export const DEFAULT_SETTINGS_PAGES: readonly SettingsPageDef[] = [
 		order: 10,
 		keywords: ['theme', 'theme studio', 'style', 'appearance', 'preset', 'dark mode', 'light mode'],
 		relatedPages: ['accessibility/vision']
+	},
+	{
+		id: BUILTIN_SETTINGS_PAGE_IDS.layers,
+		category: 'workspace',
+		label: 'Layers',
+		description: 'Position, anchor, margins, exclusivity, monitor, motion, and timeout for every shell layer surface',
+		icon: 'layers',
+		order: 22,
+		keywords: ['layers', 'layer-shell', 'anchor', 'margin', 'exclusive', 'position', 'osd', 'notifications', 'panels'],
+		relatedPages: ['workspace/panels', 'workspace/notifications', 'workspace/dock']
 	},
 	{
 		id: BUILTIN_SETTINGS_PAGE_IDS.modules,

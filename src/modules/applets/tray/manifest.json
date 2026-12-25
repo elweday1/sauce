@@ -2,6 +2,7 @@
   "id": "tray",
   "role": "feature",
   "runtime": "ui",
+  "provides": "tray",
   "meta": {
     "label": "System Tray",
     "icon": "apps",

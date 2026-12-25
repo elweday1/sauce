@@ -7,7 +7,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { BatteryHistoryPoint, PowerProfileId } from './deps.types.ts';
+import type { BatteryContract, BatteryHistoryPoint, PowerProfileId } from './deps.types.ts';
 import {
 	createModuleSlot,
 	parseIntOption,
@@ -15,7 +15,7 @@ import {
 	type ModuleContext
 } from '#host';
 import { upowerModule } from './upower-provider.svelte.ts';
-import { batteryLevelIcon } from '#ui';
+import { batteryLevelIcon, registerGlance } from '#ui';
 import type { BatteryHistoryData, BatterySample } from './battery-history.ts';
 
 export interface BatteryConfig {
@@ -132,6 +132,25 @@ export const batteryModule: ModuleBehavior<BatteryConfig> = {
 		if (typeof stopUpower === 'function') {
 			ctx.scope.add(() => void stopUpower());
 		}
+		ctx.scope.add(
+			registerGlance('battery', {
+				glance: () => {
+					const battery = ctx.useOptional<BatteryContract>('battery');
+					if (!battery?.present) return null;
+					const pct = Math.max(0, Math.min(100, Math.round(battery.percent)));
+					const onBattery = !battery.charging && !battery.pluggedIn;
+					const state = battery.charging ? 'Charging' : battery.pluggedIn ? 'Plugged in' : 'On battery';
+					return {
+						icon: resolveBatteryIcon(pct, battery.charging, battery.pluggedIn),
+						label: `${pct}%`,
+						progress: pct / 100,
+						tone: onBattery && pct <= 12 ? 'danger' : onBattery && pct <= 25 ? 'warning' : 'success',
+						active: battery.charging,
+						tooltip: `Battery ${pct}% · ${state}`
+					};
+				}
+			})
+		);
 	}
 };
 

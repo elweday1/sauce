@@ -10,7 +10,7 @@
 	 * Resolves each monitor's own wallpaper by stable `edidKey`.
 	 */
 	import { monitors } from '#sys/desktop';
-	import { BlurredBackdrop, evictBlurCache } from '#ui';
+	import { BlurredBackdrop, evictBlurCache, LayerSurface, registerLayer } from '#ui';
 	import { wallpaperStore } from './wallpaper-store.svelte.ts';
 
 	const MAX_OVERVIEW_WIDTH = 1280;
@@ -77,18 +77,42 @@
 			}
 		};
 	});
+	$effect(() =>
+		registerLayer('wallpaper.overview', {
+			label: 'Overview Backdrop',
+			description: 'Blurred wallpaper layer for workspace overview',
+			icon: 'blur_on',
+			group: 'Background',
+			ownerModuleId: 'wallpaper',
+			relatedPage: 'look-and-feel/wallpaper',
+			defaults: {
+				layer: 'background',
+				anchor: ['top', 'bottom', 'left', 'right'],
+				margin: { top: 0, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'none',
+				inputMode: 'full',
+				transition: 'none',
+				durationMs: 0
+			}
+		})
+	);
 </script>
 
 {#if active && wpPath}
-	<window
-		class="shell-wallpaper-window no-blur"
+	<LayerSurface
+		id="wallpaper.overview"
 		namespace="shell:blurwallpaper"
-		layer="background"
-		anchor="top bottom left right"
-		exclusivity="ignore"
-		keymode="none"
+		windowClass="shell-wallpaper-window no-blur"
+		defaults={{
+			layer: 'background',
+			anchor: ['top', 'bottom', 'left', 'right'],
+			margin: { top: 0, right: 0, bottom: 0, left: 0 },
+			exclusivity: 'ignore',
+			keymode: 'none',
+			inputMode: 'full'
+		}}
 		{monitor}
-		decorated={false}
 	>
 		<BlurredBackdrop
 			file={wpPath}
@@ -99,5 +123,5 @@
 			dim={wallpaperStore.overviewBlur > 0 ? 0.28 : 0.18}
 			vignette={true}
 		/>
-	</window>
+	</LayerSurface>
 {/if}

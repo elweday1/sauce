@@ -4,7 +4,7 @@
 
 **Generated:** 2026-12-23  
 **Scope:** `/home/nasser/.gemini/antigravity/scratch/shell/src/` (TS/Svelte/JS/MJS + native C helpers)  
-**Companion doc:** [CORE_ABSTRACTIONS.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/CORE_ABSTRACTIONS.md)
+**Companion doc:** [CORE_ABSTRACTIONS.md](CORE_ABSTRACTIONS.md)
 
 This audit focuses on **structural / semantic duplication** — places where modules look different on the surface because they evolved separately, yet solve the **exact same underlying problem** with different timers, flags, math, and edge-case bugs.
 
@@ -229,7 +229,7 @@ One `createBoundedCache<K, V>({ maxEntries, maxBytes?, ttlMs?, sizeOf?, onEvict?
 
 **Evidence in codebase (verified directly on disk):**
 - `useModuleConfig(ctx, defaults, onChange?)` (`src/ui/lib/module-config.svelte.ts`) **already exists**, but is adopted in only **3 modules** (`screen-time`, `applets/audio-input`, `applets/focus-mode`).
-- Note: [CORE_ABSTRACTIONS.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/CORE_ABSTRACTIONS.md) cited `48 deps.types.ts (~8.7k LOC)`, but a live scan (`find src -name 'deps.types.ts'`) now measures **`254 LOC`** total — that duplication has already been mostly eliminated. Module `types.ts` files total **`2,186 LOC`** across `src/modules/`.
+- Note: [CORE_ABSTRACTIONS.md](CORE_ABSTRACTIONS.md) cited `48 deps.types.ts (~8.7k LOC)`, but a live scan (`find src -name 'deps.types.ts'`) now measures **`254 LOC`** total — that duplication has already been mostly eliminated. Module `types.ts` files total **`2,186 LOC`** across `src/modules/`.
 
 **How to dedupe cleanly:**
 - Incrementally migrate modules doing manual `ctx.config` + `host:setting-changed` plumbing onto `useModuleConfig`.

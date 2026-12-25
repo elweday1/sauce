@@ -26,6 +26,7 @@ import {
 } from '#sys/dbus';
 import { existsSync, listDir, mkdir, readText, remove, stat, writeText, readFileTextAsync } from '#sys/fs';
 import { getCacheDir, getStateDir } from '#sys/storage';
+import { getLayerOverride } from '#ui';
 import {
 	imageFromRgbaBytes,
 	releaseImage,
@@ -1510,8 +1511,14 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			durationMs = Math.max(500, Math.min(600_000, Math.round(expireTimeout)));
 			expiresAtMs = Date.now() + durationMs;
 		} else {
-			durationMs = this.#defaultTimeoutMs;
-			expiresAtMs = Date.now() + durationMs;
+			const layerTimeout = getLayerOverride('notifications.popups')?.timeoutMs;
+			durationMs =
+				typeof layerTimeout === 'number' && Number.isFinite(layerTimeout)
+					? layerTimeout <= 0
+						? 0
+						: Math.max(500, Math.round(layerTimeout))
+					: this.#defaultTimeoutMs;
+			expiresAtMs = durationMs > 0 ? Date.now() + durationMs : null;
 		}
 
 		this.#popupDeadlines.set(entry.id, {

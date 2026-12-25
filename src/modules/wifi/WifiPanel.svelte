@@ -36,13 +36,16 @@
 		PanelShell,
 		SegmentedControl,
 		StatusBanner,
+		SurfaceButton,
 		useCapability,
 		useConfigRev,
 		useCopyFeedback,
+		type Action,
 		type ContextMenuApi,
 		type ContextMenuItem,
 		type QrMatrix,
-		type SegmentOption
+		type SegmentOption,
+		type Toggle
 	} from '#ui';
 	import {
 		getWifiContext,
@@ -776,6 +779,62 @@
 			}
 		];
 	});
+
+	const headerActionItems = $derived.by((): readonly Action[] => {
+		if (!wifi?.enabled) return [];
+		const items: Action[] = [
+			{
+				id: 'add-hidden',
+				icon: 'add',
+				label: 'Join hidden Wi-Fi network',
+				tooltip: 'Join Hidden Network',
+				active: drawerOpen && drawerHidden,
+				run: () => (drawerOpen && drawerHidden ? closeDrawer() : openHiddenJoinDrawer())
+			}
+		];
+		if (wifi.hotspot.supported) {
+			items.push({
+				id: 'hotspot',
+				icon: 'wifi_tethering',
+				label: wifi.hotspot.active ? 'Stop Wi-Fi Hotspot' : 'Start Wi-Fi Hotspot',
+				tooltip: wifi.hotspot.active ? 'Stop Wi-Fi Hotspot' : 'Start Wi-Fi Hotspot',
+				active: wifi.hotspot.active,
+				disabled: Boolean(wifi.hotspot.busy),
+				run: () => {
+					if (!wifi.hotspot.active && wifi.connected) {
+						confirmHotspot = !confirmHotspot;
+					} else {
+						confirmHotspot = false;
+						void toggleHotspot();
+					}
+				}
+			});
+		}
+		items.push({
+			id: 'refresh',
+			icon: 'refresh',
+			label: wifi.scanning ? 'Scanning for Wi-Fi networks' : 'Scan for Wi-Fi networks',
+			tooltip: wifi.scanning ? 'Scanning nearby networks…' : 'Refresh Networks',
+			active: wifi.scanning,
+			busy: wifi.scanning,
+			run: () => {
+				if (!wifi.scanning) void wifi.scan();
+			}
+		});
+		return items;
+	});
+
+	const headerToggle = $derived<Toggle | undefined>(
+		wifi
+			? {
+					on: wifi.enabled,
+					label: wifi.enabled ? 'Turn Wi-Fi off' : 'Turn Wi-Fi on',
+					set: (next: boolean) => {
+						void setWifiEnabled(next);
+					}
+				}
+			: undefined
+	);
 </script>
 
 {#snippet authFormBody(isHidden: boolean)}
@@ -1045,67 +1104,6 @@
 	</box>
 {/snippet}
 
-{#snippet toolbarActions()}
-	{#if wifi?.enabled}
-		<button
-			class="shell-icon-btn sm"
-			class:on={drawerOpen && drawerHidden}
-			focusable
-			aria-label="Join hidden Wi-Fi network"
-			aria-expanded={drawerOpen && drawerHidden}
-			tooltip="Join Hidden Network"
-			onclick={() => (drawerOpen && drawerHidden ? closeDrawer() : openHiddenJoinDrawer())}
-		>
-			<MatIcon name="add" size={15} />
-		</button>
-		{#if wifi.hotspot.supported}
-			<button
-				class="shell-icon-btn sm"
-				class:on={wifi.hotspot.active}
-				disabled={Boolean(wifi.hotspot.busy)}
-				focusable
-				aria-label={wifi.hotspot.active ? 'Stop Wi-Fi Hotspot' : 'Start Wi-Fi Hotspot'}
-				aria-pressed={wifi.hotspot.active}
-				tooltip={wifi.hotspot.active ? 'Stop Wi-Fi Hotspot' : 'Start Wi-Fi Hotspot'}
-				onclick={() => {
-					if (!wifi.hotspot.active && wifi.connected) {
-						confirmHotspot = !confirmHotspot;
-					} else {
-						confirmHotspot = false;
-						void toggleHotspot();
-					}
-				}}
-			>
-				<MatIcon name="wifi_tethering" size={15} />
-			</button>
-		{/if}
-		<button
-			class="shell-icon-btn sm"
-			class:on={wifi.scanning}
-			focusable
-			aria-label={wifi.scanning ? 'Scanning for Wi-Fi networks' : 'Scan for Wi-Fi networks'}
-			aria-busy={wifi.scanning}
-			tooltip={wifi.scanning ? 'Scanning nearby networks…' : 'Refresh Networks'}
-			onclick={() => {
-				if (!wifi.scanning) void wifi.scan();
-			}}
-		>
-			<MatIcon name="refresh" size={15} class={wifi.scanning ? 'shell-spin' : ''} />
-		</button>
-	{/if}
-	{#if wifi}
-		<switch
-			active={wifi.enabled}
-			valign="center"
-			aria-label={wifi.enabled ? 'Turn Wi-Fi off' : 'Turn Wi-Fi on'}
-			onstate-set={(_w: any, next: boolean) => {
-				if (next !== wifi.enabled) void setWifiEnabled(next);
-				return false;
-			}}
-		/>
-	{/if}
-{/snippet}
-
 <PanelShell
 	title="Wi-Fi"
 	subtitle={headerSubtitle}
@@ -1124,11 +1122,9 @@
 	ariaLabel="Wi-Fi Settings"
 	onBack={handleBack}
 	onClose={handleClose ? () => { if (!handlePanelEscape()) handleClose(); } : undefined}
+	actionItems={headerActionItems}
+	toggle={headerToggle}
 >
-	{#snippet headerActions()}
-		{@render toolbarActions()}
-	{/snippet}
-
 	{#snippet top()}
 		{#if presentation === 'settings'}
 			<box class="shell-card compact" hexpand valign="center">
@@ -1163,7 +1159,30 @@
 						</box>
 					</box>
 					<box type="end" spacing={6} valign="center">
-						{@render toolbarActions()}
+						{#each headerActionItems as action (action.id)}
+							<SurfaceButton
+								width={34}
+								height={34}
+								active={Boolean(action.active)}
+								disabled={action.disabled}
+								ariaLabel={action.label ?? action.id}
+								tooltip={action.tooltip ?? action.label}
+								onclick={action.run}
+							>
+								<MatIcon name={action.icon ?? 'more_horiz'} size={15} class={action.busy ? 'shell-spin' : ''} />
+							</SurfaceButton>
+						{/each}
+						{#if headerToggle}
+							<switch
+								active={headerToggle.on}
+								valign="center"
+								aria-label={headerToggle.label}
+								onstate-set={(_w: any, next: boolean) => {
+									if (next !== headerToggle.on) headerToggle.set(next);
+									return false;
+								}}
+							/>
+						{/if}
 					</box>
 				</centerbox>
 			</box>

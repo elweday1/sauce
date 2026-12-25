@@ -55,6 +55,7 @@
 <ControlTile
 	{span}
 	icon="language"
+	tone="secondary"
 	title="Language"
 	shortTitle={formatLayoutShortCode(currentName)}
 	subtitle={currentName}

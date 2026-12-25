@@ -15,7 +15,7 @@ import {
 	type ModuleBehavior,
 	type ModuleContext
 } from '#host';
-import { classifyDevice, type DeviceClassification } from '#ui';
+import { classifyDevice, registerGlance, type DeviceClassification } from '#ui';
 import { BluezBluetoothProvider } from './bluez-provider.svelte.ts';
 
 export interface BluetoothConfig {
@@ -116,7 +116,23 @@ export const bluetoothModule: ModuleBehavior<BluetoothConfig> = {
 		slot.bind(ctx);
 		const provider = new BluezBluetoothProvider(ctx as unknown as ModuleContext);
 		ctx.provide<BluetoothContract>('bluetooth', provider);
-		ctx.scope.add(() => provider.stop());
+		const stopGlance = registerGlance('bluetooth', {
+			glance: () => {
+				const bt = ctx.useOptional<BluetoothContract>('bluetooth');
+				if (!bt?.available || !bt.powered) return null;
+				const connected = (bt.devices ?? []).filter((d) => d.connected).length;
+				return {
+					icon: connected > 0 ? 'bluetooth_connected' : 'bluetooth',
+					active: connected > 0,
+					tone: connected > 0 ? 'info' : undefined,
+					tooltip: connected > 0 ? `Bluetooth · ${connected} connected` : 'Bluetooth on'
+				};
+			}
+		});
+		ctx.scope.add(() => {
+			stopGlance();
+			provider.stop();
+		});
 		await provider.start();
 	}
 };

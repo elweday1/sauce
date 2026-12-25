@@ -71,12 +71,6 @@ import type { SessionContract as Cons_applets_weather_SessionContract_43 } from 
 export type Check_applets_weather_vs_logind_idle_SessionContract_43 = AssertAssignable<Cons_applets_weather_SessionContract_43, Prov_logind_idle_SessionContract>;
 import type { CompositorContract as Cons_applets_workspaces_CompositorContract_46 } from '../src/modules/applets/workspaces/deps.types.ts';
 export type Check_applets_workspaces_vs_niri_CompositorContract_46 = AssertAssignable<Cons_applets_workspaces_CompositorContract_46, Prov_niri_CompositorContract>;
-import type { CompositorContract as Cons_bar_CompositorContract_47 } from '../src/modules/bar/deps.types.ts';
-export type Check_bar_vs_niri_CompositorContract_47 = AssertAssignable<Cons_bar_CompositorContract_47, Prov_niri_CompositorContract>;
-import type { InputModeContract as Cons_bar_InputModeContract_48 } from '../src/modules/bar/deps.types.ts';
-export type Check_bar_vs_tablet_sensors_InputModeContract_48 = AssertAssignable<Cons_bar_InputModeContract_48, Prov_tablet_sensors_InputModeContract>;
-import type { SessionContract as Cons_bar_SessionContract_49 } from '../src/modules/bar/deps.types.ts';
-export type Check_bar_vs_logind_idle_SessionContract_49 = AssertAssignable<Cons_bar_SessionContract_49, Prov_logind_idle_SessionContract>;
 import type { InputModeContract as Cons_brightness_InputModeContract_50 } from '../src/modules/displays/brightness-deps.types.ts';
 export type Check_brightness_vs_tablet_sensors_InputModeContract_50 = AssertAssignable<Cons_brightness_InputModeContract_50, Prov_tablet_sensors_InputModeContract>;
 import type { SessionContract as Cons_brightness_SessionContract_51 } from '../src/modules/displays/brightness-deps.types.ts';
@@ -246,7 +240,6 @@ export type Check_screen_time_vs_launcher_LauncherContract = AssertAssignable<Co
 export type Check_applets_keyboard_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_keyboard_CompositorContract_28, Prov_sauce_compositor_CompositorContract>;
 export type Check_applets_launcher_btn_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_launcher_btn_CompositorContract_29, Prov_sauce_compositor_CompositorContract>;
 export type Check_applets_workspaces_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_workspaces_CompositorContract_46, Prov_sauce_compositor_CompositorContract>;
-export type Check_bar_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_bar_CompositorContract_47, Prov_sauce_compositor_CompositorContract>;
 export type Check_capture_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_capture_CompositorContract_54, Prov_sauce_compositor_CompositorContract>;
 export type Check_control_center_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_control_center_CompositorContract_60, Prov_sauce_compositor_CompositorContract>;
 export type Check_dock_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_dock_CompositorContract_72, Prov_sauce_compositor_CompositorContract>;

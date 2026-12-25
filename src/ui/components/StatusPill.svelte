@@ -10,6 +10,7 @@
 	import { setup } from '../lib/surface.ts';
 	import ContextMenu from './ContextMenu.svelte';
 	import PillPopover, { type PillPopoverPosition } from './PillPopover.svelte';
+	import SurfaceFrame from './SurfaceFrame.svelte';
 	import { contextMenuTrigger } from '../lib/context-menu-trigger.ts';
 	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import type { ContextMenuApi, ContextMenuItem } from '../lib/types.ts';
@@ -147,40 +148,44 @@
 		children
 	})}
 {:else}
-<button
-	{@attach attachButton}
-	{@attach attachContextMenu}
-	class={['shell-pill', className, { active: active || open, warn, danger, muted }]}
-	valign="center"
-	focusable={!disabled}
-	{disabled}
-	aria-label={ariaLabel || undefined}
-	aria-expanded={isExpanded}
-	aria-haspopup={hasPopup}
-	tooltip={tooltip === '' ? undefined : (tooltip ?? (ariaLabel || undefined))}
-	onclick={handleClick}
-	{onscroll}
-	{onmiddleclick}
-	onrightclick={hasMenu ? undefined : onrightclick}
->
-	{#if hasMenu && menuItems}
-		<ContextMenu label={menuLabel} items={menuItems} onbind={(api) => (ctxMenu = api)} />
-	{/if}
-
-	{#if hasLocalPopover && popover}
-		<PillPopover
-			bind:open
-			position={popoverPosition}
-			class={popoverClass}
-			ariaLabel={popoverAriaLabel}
-			onmap={onpopoveropen}
-			onclose={onpopoverclose}
-			onbind={(w) => (popoverWidget = w)}
+<SurfaceFrame class="shell-pill-frame" active={active || open} hexpand={false} vexpand={false} valign="center">
+	<overlay type="child" valign="center">
+		<button
+			{@attach attachButton}
+			{@attach attachContextMenu}
+			class={['shell-pill', className, { active: active || open, warn, danger, muted }]}
+			valign="center"
+			focusable={!disabled}
+			{disabled}
+			aria-label={ariaLabel || undefined}
+			aria-expanded={isExpanded}
+			aria-haspopup={hasPopup}
+			tooltip={tooltip === '' ? undefined : (tooltip ?? (ariaLabel || undefined))}
+			onclick={handleClick}
+			{onscroll}
+			{onmiddleclick}
+			onrightclick={hasMenu ? undefined : onrightclick}
 		>
-			{@render popover(closePopover)}
-		</PillPopover>
-	{/if}
-
-	{@render children()}
-</button>
+			{#if hasMenu && menuItems}
+				<ContextMenu label={menuLabel} items={menuItems} onbind={(api) => (ctxMenu = api)} />
+			{/if}
+			{@render children()}
+		</button>
+		{#if hasLocalPopover && popover}
+			<box type="overlay" can-target={false} halign="fill" valign="fill" width-request={0} height-request={0}>
+				<PillPopover
+					bind:open
+					position={popoverPosition}
+					class={popoverClass}
+					ariaLabel={popoverAriaLabel}
+					onmap={onpopoveropen}
+					onclose={onpopoverclose}
+					onbind={(w) => (popoverWidget = w)}
+				>
+					{@render popover(closePopover)}
+				</PillPopover>
+			</box>
+		{/if}
+	</overlay>
+</SurfaceFrame>
 {/if}

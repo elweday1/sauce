@@ -6,10 +6,10 @@
 **Consolidates all 6 `ACTIVE` docs into one incremental roadmap:**
 - [MODULE_PHILOSOPHY.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/MODULE_PHILOSOPHY.md) — The 12 unwritten rules (humans & LLMs)
 - [ARCHITECTURE_V2.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/ARCHITECTURE_V2.md) — Microkernel, 3 axes, 4 verbs, `domain.action`, Slots+`{#snippet}`, HMR, forking
-- [DEDUPLICATION_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/DEDUPLICATION_AUDIT.md) — Measured `~42k–69k LOC` total ceiling
-- [CONSISTENCY_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/CONSISTENCY_AUDIT.md) — Colors, easing curves, durations, typography, competing pipelines
-- [POLISH_PLAN.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/POLISH_PLAN.md) — Blur halos, material parity, latency spikes, input/focus, RTL prep
-- [SETTINGS_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/SETTINGS_AUDIT.md) — Split listeners (`27`/`19` vs `4`) & 14-section compositor gap
+- [archive/DEDUPLICATION_AUDIT.md](archive/DEDUPLICATION_AUDIT.md) — Measured `~42k–69k LOC` total ceiling
+- [archive/CONSISTENCY_AUDIT.md](archive/CONSISTENCY_AUDIT.md) — Colors, easing curves, durations, typography, competing pipelines
+- [archive/POLISH_PLAN.md](archive/POLISH_PLAN.md) — Blur halos, material parity, latency spikes, input/focus, RTL prep
+- [archive/SETTINGS_AUDIT.md](archive/SETTINGS_AUDIT.md) — Split listeners (`27`/`19` vs `4`) & 14-section compositor gap
 
 **Execution principle:** Start with the **smallest, safest, manifest/contract-level changes** first, keep the shell green and live-verified after every stage, and build upward so every later stage gets smaller and easier.
 

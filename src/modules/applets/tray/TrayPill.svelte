@@ -8,6 +8,7 @@
 		DBusMenuPopover,
 		MatIcon,
 		PillPopover,
+		SurfaceFrame,
 		TrayIcon,
 		useCapability,
 		type DBusMenuApi
@@ -18,11 +19,13 @@
 	let {
 		ctx,
 		config,
-		tray: trayProp
+		tray: trayProp,
+		popoverPosition = 'bottom'
 	}: {
 		ctx?: ModuleContext<TrayModuleConfig>;
 		config?: TrayModuleConfig;
 		tray?: TrayContract | null;
+		popoverPosition?: 'top' | 'bottom' | 'left' | 'right';
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getTrayContext());
@@ -180,7 +183,9 @@
 {/snippet}
 
 {#if hasAnyVisibleUi}
+	<SurfaceFrame class="shell-pill-frame" hexpand={false} vexpand={false} valign="center">
 	<box
+		type="child"
 		{@attach ref((w) => (pillWidget = w))}
 		class="shell-pill tray-pill"
 		spacing={2}
@@ -209,7 +214,7 @@
 					eager
 					bind:open={overflowOpen}
 					class="tray-overflow-popover"
-					position="bottom"
+					position={popoverPosition}
 					hasArrow={false}
 					trapFocus={false}
 					onbind={handleOverflowBind}
@@ -260,4 +265,5 @@
 			</menubutton>
 		{/if}
 	</box>
+	</SurfaceFrame>
 {/if}

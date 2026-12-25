@@ -18,6 +18,8 @@ import {
 	type ModuleContext
 } from '#host';
 import { nmModule } from './nm-provider.svelte.ts';
+import type { NetworkContract } from './deps.types.ts';
+import { registerGlance } from '#ui';
 
 export interface WifiConfig {
 	/** Show the connected network name next to the Wi-Fi icon in the bar pill. */
@@ -203,6 +205,29 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 		ctx.scope.add(() => {
 			if (typeof stopNm === 'function') void stopNm();
 		});
+		ctx.scope.add(
+			registerGlance('wifi', {
+				glance: () => {
+					const net = ctx.useOptional<NetworkContract>('network');
+					if (!net) return null;
+					if (net.airplaneMode) return { icon: 'airplanemode_active', tooltip: 'Airplane mode', active: true };
+					if (net.primaryKind === 'ethernet' || net.ethernet?.connected) {
+						return { icon: 'lan', tooltip: 'Wired connection', active: true, tone: 'info' };
+					}
+					if (net.primaryKind === 'wifi' || net.wifi?.connected) {
+						const signal = Number(net.wifi?.signal ?? 100);
+						return {
+							icon: signal >= 66 ? 'wifi' : signal >= 33 ? 'wifi_2_bar' : 'wifi_1_bar',
+							progress: Math.max(0, Math.min(1, signal / 100)),
+							active: true,
+							tone: 'info',
+							tooltip: `Wi-Fi · ${signal}%`
+						};
+					}
+					return { icon: net.online ? 'language' : 'wifi_off', tooltip: net.online ? 'Online' : 'Offline' };
+				}
+			})
+		);
 	}
 };
 

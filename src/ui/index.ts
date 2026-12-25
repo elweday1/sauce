@@ -19,6 +19,64 @@ export { default as ConfirmBanner } from './components/ConfirmBanner.svelte';
 export { default as ContainerChrome } from './components/ContainerChrome.svelte';
 export { default as ContextMenu } from './components/ContextMenu.svelte';
 export { default as ControlTile } from './components/ControlTile.svelte';
+export { default as GlassRimOverlay } from './components/GlassRimOverlay.svelte';
+export { default as SurfaceFrame } from './components/SurfaceFrame.svelte';
+export { default as EdgeStripHost } from './components/EdgeStripHost.svelte';
+export { default as LayerSurface } from './components/LayerSurface.svelte';
+export {
+	countLayerOverrides,
+	formatLayerAnchor,
+	getLayerMeta,
+	getLayerOverride,
+	getLayerVersion,
+	hasLayerOverride,
+	listLayers,
+	mergeLayerSpec,
+	registerLayer,
+	resetAllLayers,
+	resetLayer,
+	resolveLayer,
+	resolveLayerDefaults,
+	resolveLayerTransitionOptions,
+	setLayerOverride,
+	type LayerEdge,
+	type LayerExclusivity,
+	type LayerInputMode,
+	type LayerKeymode,
+	type LayerMargins,
+	type LayerPlane,
+	type LayerRegistrationMeta,
+	type LayerSpec,
+	type LayerSpecPatch,
+	type LayerTransitionPreset,
+	type RegisteredLayer
+} from './lib/layers.svelte.ts';
+export type { EdgeStripGeometry, EdgeStripItem } from './lib/edge-strip.ts';
+export { getEdgeStripGeometry, setEdgeStripGeometry } from './lib/edge-strip.ts';
+export { default as SurfaceButton } from './components/SurfaceButton.svelte';
+export { default as SurfaceCard } from './components/SurfaceCard.svelte';
+export { default as ToneBadge } from './components/ToneBadge.svelte';
+export { default as GlanceView } from './components/GlanceView.svelte';
+export {
+	registerGlance,
+	resolveGlance,
+	resolveActions,
+	hasGlance,
+	listGlances,
+	type Action,
+	type Face,
+	type Glance,
+	type GlanceSource,
+	type GlanceTone,
+	type Toggle,
+	type ViewHeader
+} from './lib/glance.svelte.ts';
+export {
+	resolveSurfaceMaterial,
+	type SurfaceInnerGlowSpec,
+	type SurfaceMaterialDescriptor,
+	type SurfaceRimSpec
+} from './lib/surface-material.ts';
 export { default as CoverImage } from './components/CoverImage.svelte';
 export { default as DBusMenuPopover } from './components/DBusMenuPopover.svelte';
 export { default as GpuBarChart } from './components/GpuBarChart.svelte';
@@ -173,7 +231,11 @@ export {
 	type ModalTransitionOptions
 } from './lib/modal-transition.ts';
 
-export { passthroughInputRegion } from './lib/input-region.ts';
+export {
+	inputRegionWidgets,
+	passthroughInputRegion,
+	registerInputRegionProvider
+} from './lib/input-region.ts';
 
 export {
 	ContainerChromeAnchor,
@@ -452,6 +514,7 @@ export {
 	resolvePrimitiveSkin,
 	resolveSlot,
 	resolveSlots,
+	resolveLayerStack,
 	type SlotEntry,
 	type SlotRegistrationOptions,
 	type UiPrimitiveName,

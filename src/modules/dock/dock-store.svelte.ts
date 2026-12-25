@@ -85,6 +85,7 @@ export interface DockConfig {
 	position: DockPosition;
 	visibility: DockVisibility;
 	iconSize: number;
+	magnification: number;
 	margin: number;
 	dwellMs: number;
 	leaveDelayMs: number;
@@ -247,6 +248,7 @@ export function parseDockConfig(rawInput: Record<string, unknown> = {}): DockCon
 		position,
 		visibility,
 		iconSize: parseNum(readOpt(raw, 'iconSize', 'icon-size'), 38, 24, 72),
+		magnification: parseNum(readOpt(raw, 'magnification', 'hover-magnification'), 0.28, 0, 0.6),
 		margin: parseNum(raw.margin, 0, 0, 32),
 		dwellMs: parseNum(readOpt(raw, 'dwellMs', 'dwell-ms'), 60, 0, 1000),
 		leaveDelayMs: parseNum(readOpt(raw, 'leaveDelayMs', 'leave-delay-ms'), 220, 0, 2000),

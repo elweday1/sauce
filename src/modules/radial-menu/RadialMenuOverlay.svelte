@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Cairo from 'cairo';
 	import { onDestroy } from 'svelte';
-	import { MatIcon, createDismissPolicy, createHardwareBusClient, createListNav, dismissTopmostSurface, getMonitorWorkarea, launchDesktopApp, useConfigRev } from '#ui';
+	import { LayerSurface, MatIcon, createDismissPolicy, createHardwareBusClient, createListNav, dismissTopmostSurface, getMonitorWorkarea, launchDesktopApp, registerLayer, useConfigRev } from '#ui';
 	import { dragGesture, stylus } from '#ui/gestures';
 	import { onFrame } from '#ui/motion';
 	import { setup } from '#ui/surface';
@@ -585,25 +585,54 @@
 			}
 		};
 	});
+	let radialWinCleanup: (() => void) | null = null;
+	function handleRadialWinBind(w: any | null): void {
+		radialWinCleanup?.();
+		radialWinCleanup = null;
+		if (!w) return;
+		const ret = attachRadialDismiss({ widget: w } as any);
+		if (typeof ret === 'function') radialWinCleanup = ret;
+	}
+
+	$effect(() =>
+		registerLayer('radial-menu.overlay', {
+			label: 'Radial Action Wheel',
+			description: 'Floating circular quick-action launcher wheel',
+			icon: 'radio_button_checked',
+			group: 'Overlays',
+			ownerModuleId: 'radial-menu',
+			relatedPage: 'workspace/radial-menu',
+			defaults: {
+				layer: 'overlay',
+				anchor: ['top', 'right'],
+				margin: { top: halfMarginTop, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'exclusive',
+				inputMode: 'full',
+				transition: 'scale',
+				durationMs: 160
+			}
+		})
+	);
 </script>
 
 {#if isOpen}
 	{#key `${mode}-${menuState.openSeq}`}
-		<window
-			class="radial-window"
-			layer="overlay"
-			anchor={mode === 'half' ? ['top', 'right'] : []}
-			exclusivity="ignore"
-			keymode="exclusive"
+		<LayerSurface
+			id="radial-menu.overlay"
 			namespace={mode === 'half' ? 'shell-radial-menu-half' : 'shell-radial-menu-full'}
-			layer-margin-top={mode === 'half' ? halfMarginTop : 0}
-			layer-margin-right={0}
-			width-request={stageW}
-			height-request={stageH}
-			visible={true}
 			title="Radial Action Wheel"
+			windowClass="radial-window"
+			defaults={{
+				layer: 'overlay',
+				anchor: mode === 'half' ? ['top', 'right'] : [],
+				margin: { top: mode === 'half' ? halfMarginTop : 0, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'exclusive',
+				inputMode: 'full'
+			}}
+			onWindowBind={handleRadialWinBind}
 			onkeydowncapture={handleKeyDown}
-			{@attach attachRadialDismiss}
 		>
 			<box
 				class="radial-stage"
@@ -657,6 +686,6 @@
 					{/each}
 				</fixed>
 			</box>
-		</window>
+		</LayerSurface>
 	{/key}
 {/if}

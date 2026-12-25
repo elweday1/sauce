@@ -166,15 +166,15 @@ button.m3-nav-item.active, button.m3-nav-item.active:hover {
 	background-color: var(--shell-pill-active-bg);
 	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border-strong));
 	box-shadow: var(--shell-rim-highlight-strong);
-	color: var(--shell-fg);
+	color: var(--shell-on-primary);
 }
 
 button.m3-nav-item.active .m3-nav-title, button.m3-nav-item.search-active .m3-nav-title {
-	color: var(--shell-fg);
+	color: var(--shell-on-primary);
 }
 
 button.m3-nav-item.active .m3-nav-sub, button.m3-nav-item.search-active .m3-nav-sub {
-	color: var(--shell-fg-subtle);
+	color: color-mix(in srgb, var(--shell-on-primary) 78%, transparent);
 }
 
 .m3-nav-alert-badge {
@@ -1202,4 +1202,252 @@ window.shell-settings-window.background.reduce-transparency {
 .high-contrast window.shell-settings-window .shell-settings-pane-bar {
 	background-color: var(--shell-surface-solid);
 	border: 2px solid var(--shell-border-strong);
+}
+
+/* === Layers Page (native boxed-list look + live display map) === */
+.layers-preview-card {
+	padding: 12px;
+}
+
+.layers-preview-stage {
+	border-radius: var(--shell-radius-control);
+	border: 1px solid var(--shell-border-strong);
+	background-color: var(--shell-well-bg);
+}
+
+.layers-preview-wallpaper {
+	border-radius: calc(var(--shell-radius-control) - 1px);
+	background-image: linear-gradient(
+		145deg,
+		color-mix(in srgb, var(--shell-primary) 12%, var(--shell-well-bg)),
+		color-mix(in srgb, var(--shell-surface-solid) 88%, var(--shell-well-bg)) 52%,
+		color-mix(in srgb, var(--shell-secondary) 10%, var(--shell-well-bg))
+	);
+}
+
+button.layers-preview-chip {
+	min-width: 0;
+	min-height: 0;
+	padding: 0 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: color-mix(in srgb, var(--shell-card-bg) 90%, var(--shell-surface-solid));
+	background-image: none;
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-fg);
+	box-shadow: var(--shell-rim-highlight);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, opacity var(--shell-dur-fast) ease;
+}
+
+button.layers-preview-chip.strip {
+	border-radius: 6px;
+	background-color: color-mix(in srgb, var(--shell-tint-2) 92%, var(--shell-surface-solid));
+}
+
+button.layers-preview-chip:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-primary);
+}
+
+button.layers-preview-chip.modified {
+	border-color: color-mix(in srgb, var(--shell-primary) 72%, var(--shell-border-strong));
+}
+
+button.layers-preview-chip.dimmed,
+button.layers-preview-full-pill.dimmed {
+	opacity: 0.34;
+}
+
+button.layers-preview-chip.selected {
+	background-color: var(--shell-primary);
+	border-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+	box-shadow: none;
+}
+
+button.layers-preview-chip.selected .layers-preview-chip-label {
+	color: var(--shell-on-primary);
+}
+
+.layers-preview-chip-label {
+	font-size: 10px;
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.layers-preview-card flowbox > flowboxchild,
+flowbox.layers-filter-flow > flowboxchild {
+	padding: 0;
+}
+
+button.layers-preview-full-pill {
+	min-width: 0;
+	min-height: 22px;
+	padding: 0 9px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-well-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+	box-shadow: none;
+	font-size: 10px;
+	font-weight: 600;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, opacity var(--shell-dur-fast) ease;
+}
+
+button.layers-preview-full-pill:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+	color: var(--shell-fg);
+}
+
+button.layers-preview-full-pill.modified {
+	border-color: color-mix(in srgb, var(--shell-primary) 65%, var(--shell-border));
+}
+
+button.layers-preview-full-pill.selected {
+	background-color: var(--shell-primary);
+	border-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+button.layers-preview-full-pill.selected label {
+	color: var(--shell-on-primary);
+}
+
+/* Native boxed-list grouping matching `list.boxed-list` across Settings */
+.layers-group-wrap {
+	margin: 0;
+}
+
+.layers-group-head {
+	padding: 2px 4px 0 4px;
+}
+
+.layers-group-list {
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-card);
+	box-shadow: none;
+}
+
+separator.layers-row-sep {
+	background-color: var(--shell-border);
+	min-height: 1px;
+	margin: 0;
+}
+
+.layers-row-item {
+	background-color: transparent;
+}
+
+button.layers-row-header {
+	min-height: 0;
+	padding: 7px 14px;
+	border-radius: 0;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+.layers-plane-txt {
+	margin-right: 4px;
+}
+
+button.layers-row-header.first {
+	border-top-left-radius: var(--shell-radius-card);
+	border-top-right-radius: var(--shell-radius-card);
+}
+
+button.layers-row-header.last {
+	border-bottom-left-radius: var(--shell-radius-card);
+	border-bottom-right-radius: var(--shell-radius-card);
+}
+
+button.layers-row-header:hover {
+	background-color: var(--shell-tint-2);
+}
+
+.layers-row-item.expanded button.layers-row-header {
+	background-color: color-mix(in srgb, var(--shell-well-bg) 28%, transparent);
+}
+
+.layers-row-item.expanded .m3-pref-icon-well {
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-tint-1));
+	color: var(--shell-primary);
+}
+
+.layers-row-body {
+	padding: 12px 14px 14px 14px;
+	background-color: color-mix(in srgb, var(--shell-well-bg) 42%, transparent);
+	border-top: 1px solid var(--shell-border);
+}
+
+.layers-row-body.last {
+	border-bottom-left-radius: var(--shell-radius-card);
+	border-bottom-right-radius: var(--shell-radius-card);
+}
+
+.layers-inline-head {
+	padding: 0;
+}
+
+.layers-field-lbl {
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+}
+
+button.layers-anchor-cell {
+	min-width: 0;
+	min-height: 0;
+	padding: 0;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-well-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+	box-shadow: none;
+	font-size: 11px;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+button.layers-anchor-cell:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+	color: var(--shell-fg);
+}
+
+button.layers-anchor-cell.on {
+	background-color: var(--shell-primary);
+	border-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+button.layers-anchor-cell.on label {
+	color: var(--shell-on-primary);
+}
+
+button.layers-adv-toggle {
+	padding: 6px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.layers-adv-toggle:hover {
+	background-color: var(--shell-tint-1);
+	border-color: var(--shell-border);
+}
+
+.layers-adv-body {
+	padding: 12px 14px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
 }

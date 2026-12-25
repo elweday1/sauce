@@ -1,0 +1,234 @@
+/* Panels Edge Strip Host (`src/modules/panels/style.css`) — pure --shell-* tokens, zero module coupling */
+
+window.panels-window,
+.panel-strip-inner {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-family: var(--shell-font);
+	font-weight: var(--shell-font-weight);
+	font-size: var(--shell-font-size);
+}
+
+.panel-strip-glass {
+	background-color: var(--shell-surface-card);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-chip);
+	box-shadow: var(--shell-shadow-bar);
+	color: var(--shell-fg);
+}
+
+.panel-strip-group {
+	padding: 0 5px;
+}
+
+button.panel-strip-btn,
+button.panel-strip-btn:focus,
+.panel-strip-group button.shell-glance,
+.panel-strip-group button.shell-glance:focus {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	border-radius: var(--shell-radius-chip);
+	padding: 0 10px;
+	margin: 5px 1px;
+	min-height: 0;
+	min-width: 0;
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+button.panel-strip-btn:hover,
+.panel-strip-group button.shell-glance:hover {
+	background-color: var(--shell-tint-2);
+}
+
+button.panel-strip-btn:active,
+.panel-strip-group button.shell-glance:active {
+	background-color: var(--shell-tint-3);
+}
+
+button.panel-strip-btn.active,
+.panel-strip-group button.shell-glance.active {
+	background-color: var(--shell-tint-2);
+}
+
+button.panel-strip-launcher,
+button.panel-strip-launcher:focus {
+	padding: 0;
+	margin: 0;
+}
+
+button.panel-strip-tray-item,
+button.panel-strip-tray-item:focus {
+	padding: 0 7px;
+	margin: 5px 0;
+}
+
+button.panel-strip-cc,
+button.panel-strip-cc:focus {
+	padding: 0 11px;
+	margin: 5px 1px;
+}
+
+.panel-strip-body {
+	padding: 0 4px;
+}
+
+/* Strip inner pill chrome when any module `strip`/`pill` surface sits inside a shared group capsule */
+.panel-strip-group .shell-pill {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	padding: 0 2px;
+	margin: 0;
+}
+
+.panel-strip-group .panel-strip-body {
+	padding: 0;
+}
+
+.panel-strip-group .shell-glance-sublabel {
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+	color: var(--shell-fg-muted);
+}
+
+.panel-strip-group .shell-glance-label {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+/* Continuous bar mode (`surfaceMode: 'continuous'`) */
+.edge-strip-continuous {
+	background-color: var(--shell-glass-bar);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-glass-border, var(--shell-border));
+	border-radius: var(--shell-radius-bar);
+	box-shadow: var(--shell-shadow-bar);
+	padding: 0 4px;
+	color: var(--shell-fg);
+}
+
+.edge-strip-continuous .panel-strip-body {
+	padding: 0;
+}
+
+/* When the app dock sits inside a continuous bar, flatten its outer shelf so icons blend right in */
+.edge-strip-continuous .dock-viewport {
+	min-height: 0;
+}
+
+.edge-strip-continuous .dock-stage {
+	padding: 0 4px;
+}
+
+.edge-strip-continuous .shell-dock-surface {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	padding: 0 4px;
+}
+
+.edge-strip-continuous .shell-pill,
+.edge-strip-continuous button.shell-glance-pill,
+.edge-strip-continuous button.panel-strip-cc,
+.edge-strip-continuous button.panel-strip-merged-btn,
+.edge-strip-continuous .panel-strip-inline-group {
+	min-height: var(--shell-pill-height, 30px);
+	padding: 0 var(--shell-space-2, 10px);
+	margin: 0;
+	border-radius: var(--shell-radius-chip);
+}
+
+.edge-strip-continuous box.shell-pill.tray-pill {
+	padding: 0 var(--shell-space-1, 6px);
+}
+
+.edge-strip-continuous button.tray-item-btn,
+.edge-strip-continuous menubutton.tray-overflow-btn > button {
+	min-height: 0;
+}
+
+.edge-strip-continuous button.panel-strip-launcher {
+	min-height: 0;
+	padding: 0;
+	margin: 0;
+}
+
+/* Uniform typography across all strip items in a continuous bar (never leaks into popovers) */
+.edge-strip-continuous .panel-strip-body > button > box label,
+.edge-strip-continuous .shell-pill > box label,
+.edge-strip-continuous .shell-glance-label,
+.edge-strip-continuous .shell-glance-sublabel {
+	font-family: var(--shell-font);
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+.edge-strip-continuous .shell-glance-sublabel {
+	font-weight: 500;
+	color: var(--shell-fg-muted);
+}
+
+.edge-strip-continuous .shell-glance-stacked .shell-glance-label {
+	font-size: 11px;
+	font-weight: 700;
+	line-height: 1;
+	margin-top: 1px;
+}
+
+.edge-strip-continuous .shell-glance-stacked .shell-glance-sublabel {
+	font-size: 9px;
+	font-weight: 500;
+	line-height: 1;
+	margin-bottom: 1px;
+	color: var(--shell-fg-muted);
+}
+
+.edge-strip-continuous .shell-glance-badge-inline {
+	font-size: var(--shell-text-xs, 10px);
+	font-weight: 700;
+}
+
+.edge-strip-continuous .panel-strip-inline-group {
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-chip);
+	padding: 0 var(--shell-space-1, 4px);
+}
+
+.edge-strip-continuous .panel-strip-inline-group button.shell-glance-inline {
+	background-color: transparent;
+	border: none;
+	box-shadow: none;
+	padding: 0 7px;
+	margin: 2px 0;
+	border-radius: var(--shell-radius-chip);
+}
+
+.edge-strip-continuous .panel-strip-inline-group button.shell-glance-inline:hover {
+	background-color: var(--shell-tint-2);
+}
+
+.edge-strip-continuous .shell-glance-badge-wrap {
+	min-width: 22px;
+	min-height: 20px;
+	padding-right: 3px;
+	padding-top: 2px;
+}
+
+.edge-strip-continuous .shell-glance-badge {
+	min-width: 11px;
+	min-height: 11px;
+	padding: 0 2px;
+	font-size: 8px;
+	margin-top: 0;
+	margin-right: -1px;
+}

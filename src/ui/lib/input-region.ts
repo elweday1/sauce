@@ -128,3 +128,37 @@ export function passthroughInputRegion(): ReturnType<typeof setup> {
 		return () => scope.dispose();
 	});
 }
+
+const inputRegionProviders = new Map<string, Set<() => readonly any[]>>();
+
+/**
+ * Registers widgets that take pointer input inside a named shared layer surface
+ * (e.g. `scope = 'panels'`). Scoped by key so multiple edge hosts never pollute
+ * each other's hit-test regions.
+ */
+export function registerInputRegionProvider(
+	scope: string,
+	provider: () => readonly any[]
+): () => void {
+	const key = scope.trim() || 'default';
+	let set = inputRegionProviders.get(key);
+	if (!set) {
+		set = new Set();
+		inputRegionProviders.set(key, set);
+	}
+	set.add(provider);
+	return () => {
+		const cur = inputRegionProviders.get(key);
+		if (!cur) return;
+		cur.delete(provider);
+		if (cur.size === 0) inputRegionProviders.delete(key);
+	};
+}
+
+/** Widgets from every registered input-region provider for `scope`. */
+export function inputRegionWidgets(scope: string): any[] {
+	const key = scope.trim() || 'default';
+	const set = inputRegionProviders.get(key);
+	if (!set) return [];
+	return [...set].flatMap((provider) => [...(provider() ?? [])]);
+}

@@ -10,9 +10,11 @@
 	import { onDestroy, type Snippet } from 'svelte';
 	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import { desktopStyle } from '../lib/theme.ts';
+	import { setup, SignalScope } from '../lib/surface.ts';
 	import MatIcon from './Icon.svelte';
 	import PillPopover, { type PillPopoverPosition } from './PillPopover.svelte';
 	import Slider from './Slider.svelte';
+	import SurfaceFrame from './SurfaceFrame.svelte';
 	import TileFillMeter from './TileFillMeter.svelte';
 	import type { ControlTileMeter, ControlTileSlider } from '../lib/types.ts';
 
@@ -29,6 +31,7 @@
 		expanded = false,
 		tooltip = '',
 		actionTooltip = '',
+		tone,
 		slider = null,
 		meter = null,
 		onAction,
@@ -49,6 +52,8 @@
 		expanded?: boolean;
 		tooltip?: string;
 		actionTooltip?: string;
+		/** Optional semantic color role (`tone-*` class) for multi-accent themes. */
+		tone?: 'primary' | 'secondary' | 'info' | 'success' | 'warning' | 'danger';
 		slider?: ControlTileSlider | null;
 		meter?: ControlTileMeter | null;
 		onAction?: () => void;
@@ -102,6 +107,28 @@
 	onDestroy(() => clearLongPress());
 
 	const isCapsule = $derived(desktopStyle.getToken<string>('indicator.form', 'capsule') === 'capsule');
+	const toneClass = $derived(tone ? `tone-${tone}` : '');
+	// Tall (2D) tiles keep a card-shaped rim instead of the theme's stadium corner, which would
+	// render a square tile as a full circle. The value matches the theme's card radius token so
+	// the rim and the CSS border-radius (hover fill, focus ring) stay concentric.
+	const tallRimRadius = $derived(rowSpan >= 2 ? desktopStyle.getToken<number>('shape.radius', 12) : undefined);
+
+	// Keyboard/click focus on the tile button. While focused the surface frame hides its rim so
+	// the CSS focus ring is the single visible ring (no rim + ring double outline).
+	let tileFocused = $state(false);
+	const watchFocus = setup((widget: any) => {
+		const scope = new SignalScope();
+		const sync = () => {
+			const f = widget?.has_focus;
+			tileFocused = typeof f === 'function' ? Boolean(f.call(widget)) : Boolean(f);
+		};
+		scope.connect(widget, 'notify::has-focus', sync);
+		sync();
+		return () => {
+			scope.dispose();
+			tileFocused = false;
+		};
+	});
 	const interactive = $derived(Boolean(effectiveExpand || onAction));
 	const compactLabel = $derived(shortTitle || slider?.valueLabel || title);
 	const bodyClick = $derived(effectiveExpand ?? onAction);
@@ -166,7 +193,7 @@
 )}
 	<box
 		type={overlay ? 'overlay' : undefined}
-		class="tile-icon-circle"
+		class={`tile-icon-circle ${toneClass}`}
 		class:on={onClass && active}
 		class:tile-capsule-icon={capsule}
 		class:active={activeClass && active}
@@ -188,7 +215,7 @@
 	{#if onAction}
 		<button
 			type="overlay"
-			class="tile-icon-circle tile-overlay-action"
+			class={`tile-icon-circle tile-overlay-action ${toneClass}`}
 			class:tile-capsule-icon={capsule}
 			class:on={!capsule && active}
 			class:active={capsule && active}
@@ -215,7 +242,7 @@
 	{#if interactiveBtn}
 		<button
 			type={overlay ? 'overlay' : undefined}
-			class="tile-icon-circle tile-overlay-action"
+			class={`tile-icon-circle tile-overlay-action ${toneClass}`}
 			class:tile-capsule-icon={capsuleClass}
 			class:on={active}
 			class:active={activeClass && active}
@@ -353,26 +380,36 @@
 			{@render verticalIconControl(true, isCapsule, true, false, Boolean(onAction))}
 		</overlay>
 	{:else if span === 1}
-		<button
-			class="tile tile-slot-1" class:active vexpand valign="fill" halign="fill" focusable
-			aria-pressed={onAction ? active : undefined} aria-expanded={!onAction && effectiveExpand ? effectiveExpanded : undefined}
-			aria-label={fullAriaLabel} cursor={interactive ? 'pointer' : undefined} tooltip={tooltip || title}
-			onclick={() => (onAction ?? effectiveExpand)?.()} onrightclick={() => effectiveExpand?.()} onscroll={slider ? handleScroll : undefined}
-		>
-			{@render tileIconGlyph(18)}
-		</button>
+		<SurfaceFrame class="tile-overlay-host" {active} radiusOverride={tallRimRadius} focused={tileFocused}>
+			<button
+				type="child"
+				class={`tile tile-slot-1 ${toneClass}`} class:active vexpand valign="fill" halign="fill" focusable
+				aria-pressed={onAction ? active : undefined} aria-expanded={!onAction && effectiveExpand ? effectiveExpanded : undefined}
+				aria-label={fullAriaLabel} cursor={interactive ? 'pointer' : undefined} tooltip={tooltip || title}
+				onclick={() => (onAction ?? effectiveExpand)?.()} onrightclick={() => effectiveExpand?.()} onscroll={slider ? handleScroll : undefined}
+
+				{@attach watchFocus}
+			>
+				{@render tileIconGlyph(18)}
+			</button>
+		</SurfaceFrame>
 	{:else if span === 2}
-		<button
-			class="tile tile-slot-2" class:active vexpand valign="fill" halign="fill" focusable
-			aria-pressed={onAction ? active : undefined} aria-expanded={effectiveExpand ? effectiveExpanded : undefined}
-			aria-label={fullAriaLabel} cursor={interactive ? 'pointer' : undefined} tooltip={tooltip || title}
-			onclick={() => (effectiveExpand ?? onAction)?.()} onrightclick={() => onAction?.()} onscroll={slider ? handleScroll : undefined}
-		>
-			<box hexpand vexpand spacing={6} halign="center" valign="center">
-				<MatIcon name={icon} size={17} filled={iconFilled} class={active ? '' : iconClass} />
-				<label class="tile-compact-lbl shell-num" ellipsize="end" max-width-chars={7}>{compactLabel}</label>
-			</box>
-		</button>
+		<SurfaceFrame class="tile-overlay-host" {active} radiusOverride={tallRimRadius} focused={tileFocused}>
+			<button
+				type="child"
+				class={`tile tile-slot-2 ${toneClass}`} class:active vexpand valign="fill" halign="fill" focusable
+				aria-pressed={onAction ? active : undefined} aria-expanded={effectiveExpand ? effectiveExpanded : undefined}
+				aria-label={fullAriaLabel} cursor={interactive ? 'pointer' : undefined} tooltip={tooltip || title}
+				onclick={() => (effectiveExpand ?? onAction)?.()} onrightclick={() => onAction?.()} onscroll={slider ? handleScroll : undefined}
+
+				{@attach watchFocus}
+			>
+				<box hexpand vexpand spacing={6} halign="center" valign="center">
+					<MatIcon name={icon} size={17} filled={iconFilled} class={active ? '' : iconClass} />
+					<label class="tile-compact-lbl shell-num" ellipsize="end" max-width-chars={7}>{compactLabel}</label>
+				</box>
+			</button>
+		</SurfaceFrame>
 	{:else if isCapsule && slider && span >= 3}
 		<overlay class="tile-overlay-host tile-capsule-slider-host" vexpand valign="fill" hexpand onscroll={handleScroll}>
 			<box type="child" hexpand vexpand valign="fill" halign="fill">{@render tileSlider('capsule', 'horizontal')}</box>
@@ -423,19 +460,22 @@
 			{#if onAction && effectiveExpand}{@render leftActionOverlay(false)}{/if}
 		</overlay>
 	{:else if slider || hasSplitAction}
-		<overlay class="tile-overlay-host" vexpand valign="fill" hexpand>
+		<SurfaceFrame class="tile-overlay-host" {active} radiusOverride={tallRimRadius} focused={tileFocused}>
 			{#if bodyClick}
 				<button
 					type="child" class="tile tile-full tile-card-btn" class:active-tint={active} class:interactive
+					class:tile-tall={rowSpan >= 2}
 					vexpand valign="fill" hexpand focusable cursor="pointer"
 					aria-expanded={effectiveExpand ? effectiveExpanded : undefined}
 					aria-label={effectiveExpand ? `${fullAriaLabel} — open settings` : fullAriaLabel} tooltip={tooltip || title}
 					onclick={() => bodyClick()}
+
+					{@attach watchFocus}
 				>
 					{@render cardRow(Boolean(onAction), Boolean(slider), Boolean(effectiveExpand))}
 				</button>
 			{:else}
-				<box type="child" class="tile tile-full" class:active-tint={active} vexpand valign="fill" hexpand spacing={10} tooltip={tooltip || title}>
+				<box type="child" class="tile tile-full" class:tile-tall={rowSpan >= 2} class:active-tint={active} vexpand valign="fill" hexpand spacing={10} tooltip={tooltip || title}>
 					{#if onAction}
 						<box width-request={36} height-request={36} hexpand={false} vexpand={false} />
 					{:else}
@@ -450,27 +490,32 @@
 					{@render tileSlider('tile', 'horizontal')}
 				</box>
 			{/if}
-		</overlay>
+		</SurfaceFrame>
 	{:else if bodyClick}
-		<button
-			class="tile tile-full tile-card-btn" class:tile-tall={rowSpan >= 2} class:active-tint={active} class:interactive
-			vexpand valign="fill" hexpand focusable cursor="pointer"
-			aria-pressed={onAction && !effectiveExpand ? active : undefined} aria-expanded={effectiveExpand ? effectiveExpanded : undefined}
-			aria-label={fullAriaLabel} tooltip={tooltip || title} onclick={() => bodyClick()}
-		>
-			{#if rowSpan >= 2}
-				<box orientation="vertical" spacing={6} hexpand vexpand valign="fill">
-					<box hexpand valign="start">
-						{@render iconCircleBox(36)}
-						<box hexpand />
-						{#if effectiveExpand}{@render chevron()}{/if}
+		<SurfaceFrame class="tile-overlay-host" {active} radiusOverride={tallRimRadius} focused={tileFocused}>
+			<button
+				type="child"
+				class="tile tile-full tile-card-btn" class:tile-tall={rowSpan >= 2} class:active-tint={active} class:interactive
+				vexpand valign="fill" hexpand focusable cursor="pointer"
+				aria-pressed={onAction && !effectiveExpand ? active : undefined} aria-expanded={effectiveExpand ? effectiveExpanded : undefined}
+				aria-label={fullAriaLabel} tooltip={tooltip || title} onclick={() => bodyClick()}
+
+				{@attach watchFocus}
+			>
+				{#if rowSpan >= 2}
+					<box orientation="vertical" spacing={6} hexpand vexpand valign="fill">
+						<box hexpand valign="start">
+							{@render iconCircleBox(36)}
+							<box hexpand />
+							{#if effectiveExpand}{@render chevron()}{/if}
+						</box>
+						{@render titleStack(true)}
 					</box>
-					{@render titleStack(true)}
-				</box>
-			{:else}
-				{@render cardRow(false, false, Boolean(effectiveExpand))}
-			{/if}
-		</button>
+				{:else}
+					{@render cardRow(false, false, Boolean(effectiveExpand))}
+				{/if}
+			</button>
+		</SurfaceFrame>
 	{:else}
 		<box class="tile tile-full" class:active-tint={active} vexpand valign="fill" hexpand spacing={10} tooltip={tooltip || title}>
 			{@render iconCircleBox(36)}

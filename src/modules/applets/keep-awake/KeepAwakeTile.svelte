@@ -56,6 +56,7 @@
 		{span}
 		{rowSpan}
 		icon="coffee"
+		tone="warning"
 		iconFilled={inhibited}
 		title="Keep Awake"
 		shortTitle="Awake"

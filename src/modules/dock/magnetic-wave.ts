@@ -66,7 +66,7 @@ const BOUNCE_PHYS: SpringPhysics = {
 };
 
 const MAG_RADIUS = 150;
-const MAX_EXTRA_SCALE = 0.52;
+const DEFAULT_MAX_EXTRA_SCALE = 0.28;
 const BOUNCE_PERIOD_SEC = 0.56;
 const BOUNCE_MAX_HOPS = 3;
 const BOUNCE_HEIGHT_PX = 20;
@@ -74,6 +74,8 @@ const BOUNCE_HEIGHT_PX = 20;
 export class MagneticDockWave {
 	private surface: any = null;
 	private position: DockPosition = 'bottom';
+	private invertLift = false;
+	private maxExtraScale = DEFAULT_MAX_EXTRA_SCALE;
 	private items = new Map<string, MagneticItemState>();
 	private stopFrame: (() => void) | null = null;
 	private pointerMain = -9999;
@@ -164,6 +166,16 @@ export class MagneticDockWave {
 
 	setPosition(position: DockPosition): void {
 		this.position = position;
+	}
+
+	/** Flip hover lift direction (e.g. downward when a bottom-configured dock is hosted on a top bar). */
+	setLiftInverted(inverted: boolean): void {
+		this.invertLift = inverted;
+	}
+
+	/** Extra hover scale multiplier (e.g. `0.28` = `1.28x` peak size). */
+	setMaxExtraScale(scale: number): void {
+		this.maxExtraScale = Number.isFinite(scale) ? Math.max(0, Math.min(0.6, scale)) : DEFAULT_MAX_EXTRA_SCALE;
 	}
 
 	registerItem(key: string, button: any, fixed: any, visual: any): () => void {
@@ -285,7 +297,7 @@ export class MagneticDockWave {
 				item.scaleTarget =
 					item.key === this.draggedKey && this.draggedUnpinHint
 						? 0.92
-						: 1 + bell * MAX_EXTRA_SCALE;
+						: 1 + bell * this.maxExtraScale;
 				item.liftTarget = bell * 6.0;
 				item.spreadTarget = 0;
 				measured.push({ item, center, baseSize });
@@ -329,7 +341,7 @@ export class MagneticDockWave {
 
 	private applyTransforms(): void {
 		const isVert = this.position === 'left' || this.position === 'right';
-		const liftSign = this.position === 'left' ? 1 : -1;
+		const liftSign = this.position === 'left' || this.invertLift ? 1 : -1;
 
 		for (const item of this.items.values()) {
 			const { fixed, visual } = item;

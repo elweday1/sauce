@@ -620,7 +620,7 @@
 					swiping
 				}
 			]
-		: ['notif-card', posCls, { critical: item.urgency >= 2, interactive: true, unread: isUnread }]}
+		: ['notif-card', 'shell-card', posCls, { critical: item.urgency >= 2, interactive: true, unread: isUnread }]}
 	orientation={isPopup ? 'horizontal' : undefined}
 	spacing={isPopup ? 0 : 10}
 	valign={isPopup ? undefined : 'start'}

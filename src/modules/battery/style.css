@@ -53,7 +53,8 @@
 	color: var(--shell-fg);
 }
 
-.bat-status-chip.charging {
+.bat-status-chip.charging,
+.bat-status-chip.healthy {
 	background-color: var(--shell-success-bg);
 	border-color: color-mix(in srgb, var(--shell-success) 48%, transparent);
 	color: var(--shell-success);
@@ -84,7 +85,8 @@
 .bat-hero-bar trough, .bat-hero-bar progress { min-height: 9px; }
 .bat-hero-bar progress { transition: background-image var(--shell-dur-med) ease; }
 
-.bat-hero-bar.charging progress {
+.bat-hero-bar.charging progress,
+.bat-hero-bar.healthy progress {
 	background-image: linear-gradient(90deg, color-mix(in srgb, var(--shell-success) 75%, var(--shell-primary)), var(--shell-success));
 }
 

@@ -6,7 +6,7 @@
  */
 
 import { createSubscriber } from 'svelte/reactivity';
-import { extractPaletteFromFileAsync, hexToRgb, hslToHex, type ExtractedPalette } from '#ui/theme';
+import { desktopStyle, extractPaletteFromFileAsync, hexToRgb, hslToHex, type ExtractedPalette } from '#ui/theme';
 
 export interface ArtAccent {
 	/** Primary readable accent RGB in [0..1] for Cairo drawing */
@@ -91,6 +91,8 @@ function paletteToAccent(pal: ExtractedPalette | null): ArtAccent {
 }
 
 export function extractArtAccentAsync(artPath: string | null): Promise<ArtAccent> {
+	const themeOverride = getThemePrimaryAccent();
+	if (themeOverride) return Promise.resolve(themeOverride);
 	if (!artPath) return Promise.resolve(DEFAULT_ACCENT);
 	const hit = peekCache(artPath);
 	if (hit) return Promise.resolve(hit);
@@ -118,7 +120,29 @@ export function extractArtAccentAsync(artPath: string | null): Promise<ArtAccent
 	return task;
 }
 
+function getThemePrimaryAccent(): ArtAccent | null {
+	try {
+		const singleFamily = desktopStyle.getToken<boolean>('emphasis.singleColorFamily', false);
+		if (!singleFamily) return null;
+		const snap = (globalThis as Record<string, any>).__SHELL_THEME_SNAPSHOT__;
+		const hex =
+			(typeof snap?.primary === 'string' && snap.primary) ||
+			(typeof snap?.palette?.primary === 'string' && snap.palette.primary) ||
+			'';
+		if (!hex) return null;
+		const c = hexToRgb(hex);
+		const r = c.r / 255;
+		const g = c.g / 255;
+		const b = c.b / 255;
+		return { r, g, b, rgb: [r, g, b], r2: r, g2: g, b2: b, hex };
+	} catch {
+		return null;
+	}
+}
+
 export function extractArtAccent(artPath: string | null): ArtAccent {
+	const themeOverride = getThemePrimaryAccent();
+	if (themeOverride) return themeOverride;
 	if (!artPath) return DEFAULT_ACCENT;
 	const hit = peekCache(artPath);
 	if (hit) return hit;

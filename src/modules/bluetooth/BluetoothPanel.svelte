@@ -16,11 +16,14 @@
 		PanelShell,
 		rssiToSignal,
 		StatusBanner,
+		SurfaceButton,
 		truncate,
 		useCapability,
 		useCopyFeedback,
+		type Action,
 		type ContextMenuApi,
-		type ContextMenuItem
+		type ContextMenuItem,
+		type Toggle
 	} from '#ui';
 	import {
 		classifyBluetoothDevice,
@@ -426,52 +429,44 @@
 		);
 		return items;
 	}
-</script>
 
-{#snippet toolbarActions()}
-	{#if bt?.available && bt.powered}
-		{#if bt.setDiscoverable}
-			<button
-				class="shell-icon-btn sm"
-				class:on={Boolean(bt.discoverable)}
-				focusable
-				aria-pressed={Boolean(bt.discoverable)}
-				aria-label={bt.discoverable ? 'Make this device hidden to Bluetooth scans' : 'Make this device discoverable over Bluetooth'}
-				tooltip={bt.discoverable ? 'Discoverable: Visible to nearby devices' : 'Hidden · Click to make discoverable'}
-				onclick={() => void runAdapterAction(() => bt.setDiscoverable?.(!bt.discoverable))}
-			>
-				<MatIcon name={bt.discoverable ? 'visibility' : 'visibility_off'} size={15} />
-			</button>
-		{/if}
-		<button
-			class="shell-chip sm"
-			class:on={bt.discovering}
-			focusable
-			aria-pressed={bt.discovering}
-			aria-busy={bt.discovering}
-			aria-label={bt.discovering ? 'Stop scanning for Bluetooth devices' : 'Scan for Bluetooth devices'}
-			tooltip={bt.discovering ? 'Stop scanning for nearby devices' : 'Scan for nearby Bluetooth devices'}
-			onclick={() => void runAdapterAction(() => (bt.discovering ? bt.stopDiscovery() : bt.startDiscovery()))}
-		>
-			<box spacing={4} valign="center">
-				<MatIcon name={bt.discovering ? 'sync' : 'radar'} size={14} class={bt.discovering ? 'shell-spin' : ''} />
-				<label>{bt.discovering ? 'Scanning' : 'Scan'}</label>
-			</box>
-		</button>
-	{/if}
-	{#if bt?.available}
-		<switch
-			active={bt.powered}
-			valign="center"
-			aria-label={bt.powered ? 'Turn Bluetooth off' : 'Turn Bluetooth on'}
-			tooltip={bt.powered ? 'Turn Bluetooth off' : 'Turn Bluetooth on'}
-			onstate-set={(_w: unknown, next: boolean) => {
-				if (next !== bt.powered) void runAdapterAction(() => bt.setPowered(next));
-				return false;
-			}}
-		/>
-	{/if}
-{/snippet}
+	const headerActionItems = $derived.by((): readonly Action[] => {
+		if (!bt?.available || !bt.powered) return [];
+		const items: Action[] = [];
+		if (bt.setDiscoverable) {
+			items.push({
+				id: 'discoverable',
+				icon: bt.discoverable ? 'visibility' : 'visibility_off',
+				label: bt.discoverable ? 'Make this device hidden to Bluetooth scans' : 'Make this device discoverable over Bluetooth',
+				tooltip: bt.discoverable ? 'Discoverable: Visible to nearby devices' : 'Hidden · Click to make discoverable',
+				active: Boolean(bt.discoverable),
+				run: () => void runAdapterAction(() => bt.setDiscoverable?.(!bt.discoverable))
+			});
+		}
+		items.push({
+			id: 'scan',
+			icon: bt.discovering ? 'sync' : 'radar',
+			label: bt.discovering ? 'Stop scanning for Bluetooth devices' : 'Scan for Bluetooth devices',
+			tooltip: bt.discovering ? 'Stop scanning for nearby devices' : 'Scan for nearby Bluetooth devices',
+			active: bt.discovering,
+			busy: bt.discovering,
+			run: () => void runAdapterAction(() => (bt.discovering ? bt.stopDiscovery() : bt.startDiscovery()))
+		});
+		return items;
+	});
+
+	const headerToggle = $derived<Toggle | undefined>(
+		bt?.available
+			? {
+					on: bt.powered,
+					label: bt.powered ? 'Turn Bluetooth off' : 'Turn Bluetooth on',
+					set: (next: boolean) => {
+						void runAdapterAction(() => bt.setPowered(next));
+					}
+				}
+			: undefined
+	);
+</script>
 
 <PanelShell
 	title="Bluetooth"
@@ -494,7 +489,8 @@
 	onClose={() => {
 		if (!handlePanelEscape()) (onClose ?? onclose)?.();
 	}}
-	headerActions={toolbarActions}
+	actionItems={headerActionItems}
+	toggle={headerToggle}
 >
 	{#snippet top()}
 		{#if presentation === 'settings'}
@@ -528,7 +524,31 @@
 						</box>
 					</box>
 					<box type="end" spacing={6} valign="center">
-						{@render toolbarActions()}
+						{#each headerActionItems as action (action.id)}
+							<SurfaceButton
+								width={34}
+								height={34}
+								active={Boolean(action.active)}
+								disabled={action.disabled}
+								ariaLabel={action.label ?? action.id}
+								tooltip={action.tooltip ?? action.label}
+								onclick={action.run}
+							>
+								<MatIcon name={action.icon ?? 'more_horiz'} size={15} class={action.busy ? 'shell-spin' : ''} />
+							</SurfaceButton>
+						{/each}
+						{#if headerToggle}
+							<switch
+								active={headerToggle.on}
+								valign="center"
+								aria-label={headerToggle.label}
+								tooltip={headerToggle.label}
+								onstate-set={(_w: unknown, next: boolean) => {
+									if (next !== headerToggle.on) headerToggle.set(next);
+									return false;
+								}}
+							/>
+						{/if}
 					</box>
 				</centerbox>
 			</box>

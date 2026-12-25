@@ -822,6 +822,104 @@ export class SauceCompositorProvider implements CompositorContract {
 			void task.catch(() => {});
 		});
 
+		// Automatic generic theme -> compositor shader sync (zero hardcoded theme names).
+		onLive<{
+			program?: string | null;
+			enabled?: boolean;
+			uniforms?: Record<string, { Float?: number; Vec4?: [number, number, number, number] }>;
+			layout?: Record<string, string>;
+		}>('compositor:sync-theme-shader', (payload) => {
+			if (!payload || typeof payload !== 'object') return;
+			const nextProgram = typeof payload.program === 'string' ? payload.program.trim() : '';
+			const enabled = payload.enabled !== false && Boolean(nextProgram);
+			const nextUniforms = payload.uniforms ?? {};
+			void (async () => {
+				try {
+					const st = (await this.#ipc.getState()) as CompositorState | null;
+					if (!st) return;
+					const patchRuleShader = (spec: any) => {
+						if (!spec || typeof spec !== 'object' || typeof spec.path !== 'string') return false;
+						if (spec.path.includes('radial-donut')) return false;
+						if (enabled) {
+							spec.path = nextProgram;
+							spec.enabled = true;
+							// Replace uniforms cleanly so stale params from previous themes never leak.
+							spec.uniforms = { ...nextUniforms };
+						} else {
+							spec.enabled = false;
+						}
+						return true;
+					};
+					let changed = 0;
+					const layer_rules = Array.isArray(st.layer_rules)
+						? st.layer_rules.map((r: any) => {
+								const copy = { ...r };
+								if (copy.backdrop_shader) {
+									const bs = { ...copy.backdrop_shader };
+									if (patchRuleShader(bs)) {
+										copy.backdrop_shader = bs;
+										changed += 1;
+									}
+								}
+								if (copy.popup_backdrop_shader) {
+									const pbs = { ...copy.popup_backdrop_shader };
+									if (patchRuleShader(pbs)) {
+										copy.popup_backdrop_shader = pbs;
+										changed += 1;
+									}
+								}
+								return copy;
+							})
+						: undefined;
+					const window_rules = Array.isArray(st.window_rules)
+						? st.window_rules.map((r: any) => {
+								const copy = { ...r };
+								if (copy.backdrop_shader) {
+									const bs = { ...copy.backdrop_shader };
+									if (patchRuleShader(bs)) {
+										copy.backdrop_shader = bs;
+										changed += 1;
+									}
+								}
+								if (copy.popup_backdrop_shader) {
+									const pbs = { ...copy.popup_backdrop_shader };
+									if (patchRuleShader(pbs)) {
+										copy.popup_backdrop_shader = pbs;
+										changed += 1;
+									}
+								}
+								if (!enabled && copy.surface_shader && typeof copy.surface_shader === 'object') {
+									const ss = { ...copy.surface_shader };
+									if (typeof ss.path === 'string' && !ss.path.includes('radial-donut') && ss.enabled !== false) {
+										ss.enabled = false;
+										copy.surface_shader = ss;
+										changed += 1;
+									}
+								}
+								return copy;
+							})
+						: undefined;
+					const layout =
+						payload.layout && typeof payload.layout === 'object'
+							? { ...(st.layout ?? {}), ...payload.layout }
+							: undefined;
+					if (changed > 0 || layout) {
+						await this.patchState(
+							{
+								...(layer_rules ? { layer_rules: layer_rules as LayerRule[] } : {}),
+								...(window_rules ? { window_rules } : {}),
+								...(layout ? { layout } : {})
+							},
+							{ ephemeral: false }
+						);
+						await this.saveState();
+					}
+				} catch (err) {
+					console.warn('[sauce-compositor] theme shader sync failed:', err);
+				}
+			})();
+		});
+
 		// Direct JSON-RPC state patch / apply / save / revert intents
 		onLive<{ patch?: StatePatch; ephemeral?: boolean } & StatePatch>(
 			'compositor:patch-state',

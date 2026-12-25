@@ -19,7 +19,7 @@ window.lnch-window separator {
 window.lnch-window spinner { color: var(--shell-secondary); }
 
 button.lnch-scrim {
-	background-color: transparent;
+	background-color: rgba(0, 0, 0, 0.004);
 	background-image: none;
 	border: none;
 	border-radius: 0;
@@ -65,13 +65,29 @@ button.lnch-scrim {
 }
 
 .lnch-dialog.start-menu {
-	border-radius: var(--shell-radius-card);
+	border-radius: var(--shell-radius-pill);
 	background-color: var(--shell-glass-bar);
 	background-image: var(--shell-glass-sheen);
 	border: 1px solid var(--shell-glass-border, var(--shell-border));
 	box-shadow: var(--shell-shadow-bar);
 	opacity: 1;
 	transition: none;
+}
+
+.lnch-dialog.start-menu.expanded {
+	border-radius: var(--shell-radius-card);
+}
+
+.lnch-dialog.start-menu.compact-anchor entry.lnch-input,
+.lnch-dialog.start-menu.compact-anchor entry.lnch-input > text {
+	min-height: 28px;
+	font-size: 14px;
+}
+
+.lnch-dialog.start-menu.mid-anchor entry.lnch-input,
+.lnch-dialog.start-menu.mid-anchor entry.lnch-input > text {
+	min-height: 36px;
+	font-size: 15px;
 }
 
 .lnch-dialog.start-menu.closing {

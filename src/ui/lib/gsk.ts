@@ -217,14 +217,14 @@ export function pushRectClip(
 		snapshot.push_clip(rect);
 		return true;
 	}
+	if (fallbackPath && Gsk?.FillRule && snapshot?.push_fill && snapshot?.pop) {
+		snapshot.push_fill(fallbackPath, Gsk.FillRule.WINDING);
+		return true;
+	}
 	if (rect && Gsk?.RoundedRect && snapshot?.push_rounded_clip && snapshot?.pop) {
 		const rr = new Gsk.RoundedRect();
 		rr.init_from_rect(rect, Math.max(0, Math.min(radius, Math.min(w, h) * 0.5)));
 		snapshot.push_rounded_clip(rr);
-		return true;
-	}
-	if (fallbackPath && Gsk?.FillRule && snapshot?.push_fill && snapshot?.pop) {
-		snapshot.push_fill(fallbackPath, Gsk.FillRule.WINDING);
 		return true;
 	}
 	return false;
@@ -274,6 +274,62 @@ export function gskDrawCapsuleTrough(
 			(pal.isLight ? matteLightBase : 0.09) + hoverAnim * 0.04
 		);
 	}
+}
+
+/**
+ * Pure geometry helper: strokes `path` with a continuous vertical opposing
+ * top/bottom linear gradient fading through `midAlpha` at the sides.
+ * Zero knowledge of themes, materials, or finishes.
+ */
+export function gskStrokeOpposingGradient(
+	snapshot: any,
+	path: any,
+	strokeW: number,
+	y: number,
+	h: number,
+	topAlpha: number,
+	midAlpha: number,
+	bottomAlpha: number,
+	bounds: any,
+	rgb: readonly [number, number, number] = WHITE_RGB,
+	angleDeg = 0,
+	x = 0,
+	w = 0
+): void {
+	if (!bounds || strokeW <= 0) return;
+	const rimStroke = gskCreateStroke(strokeW);
+	if (!rimStroke) return;
+	let x0 = x + w * 0.5;
+	let y0 = y;
+	let x1 = x0;
+	let y1 = y + h;
+	if (angleDeg !== 0 && w > 0) {
+		const rad = (angleDeg * Math.PI) / 180;
+		const cx = x + w * 0.5;
+		const cy = y + h * 0.5;
+		const dx = Math.sin(rad) * (w * 0.5);
+		const dy = Math.cos(rad) * (h * 0.5);
+		x0 = cx - dx;
+		y0 = cy - dy;
+		x1 = cx + dx;
+		y1 = cy + dy;
+	}
+	gskStrokeLinearGradient(
+		snapshot,
+		path,
+		rimStroke,
+		x0,
+		y0,
+		x1,
+		y1,
+		[
+			{ offset: 0, rgb, alpha: topAlpha },
+			{ offset: 0.28, rgb, alpha: midAlpha },
+			{ offset: 0.72, rgb, alpha: midAlpha },
+			{ offset: 1, rgb, alpha: bottomAlpha }
+		],
+		bounds
+	);
 }
 
 /** Draws the outer rim stroke shared by `Slider` (capsule) and `TileFillMeter`. */

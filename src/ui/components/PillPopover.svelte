@@ -73,8 +73,12 @@
 		return () => dismissPolicy.dispose();
 	});
 
+	// `blur-r-popover` keeps the compositor glass radius aligned with the theme's popover
+	// chrome radius (`--shell-radius-popover`) — mismatched tokens paint a double edge.
 	const resolvedClass = $derived(
-		className.trim() ? `shell-popover ${className.trim()}` : 'shell-popover'
+		className.trim()
+			? `shell-popover blur-r-popover ${className.trim()}`
+			: 'shell-popover blur-r-popover'
 	);
 
 	function handleMap(): void {

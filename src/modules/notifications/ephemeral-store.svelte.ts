@@ -12,6 +12,7 @@
 
 import type { EventHandle, ModuleContext } from '#host';
 import { getStateDir, JsonStore } from '#sys/storage';
+import { getLayerOverride } from '#ui';
 
 export interface ToastAction {
 	readonly label: string;
@@ -559,8 +560,13 @@ class EphemeralSurfaceStore {
 		if (payload.durationMs === 0) {
 			return;
 		}
+		const layerTimeout = getLayerOverride('osd.pill')?.timeoutMs;
 		const defaultDur =
-			kind === 'feedback' || interactive ? 3600 : this.defaultToastTimeoutMs;
+			typeof layerTimeout === 'number' && layerTimeout > 0
+				? layerTimeout
+				: kind === 'feedback' || interactive
+					? 3600
+					: this.defaultToastTimeoutMs;
 		const dur =
 			typeof payload.durationMs === 'number' && Number.isFinite(payload.durationMs)
 				? payload.durationMs
@@ -831,7 +837,12 @@ class EphemeralSurfaceStore {
 	#armCardTimer(): void {
 		if (!this.card || this.cardHovered || this.card.persistent || this.cardPinned) return;
 		if (this.#cardTimer !== null) clearTimeout(this.#cardTimer);
-		const dur = Math.max(1500, this.card.durationMs ?? 5500);
+		const layerPreviewTimeout = getLayerOverride('osd.preview')?.timeoutMs;
+		const dur = Math.max(
+			1500,
+			this.card.durationMs ??
+				(typeof layerPreviewTimeout === 'number' && layerPreviewTimeout > 0 ? layerPreviewTimeout : 5500)
+		);
 		this.#cardTimer = setTimeout(() => {
 			this.#cardTimer = null;
 			if (!this.cardHovered && !this.card?.persistent && !this.cardPinned) this.dismissCard();

@@ -65,6 +65,7 @@
 <ControlTile
 	{span}
 	icon="dark_mode"
+	tone="info"
 	iconFilled={isDark}
 	title="Dark Mode"
 	shortTitle="Dark"

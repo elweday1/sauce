@@ -4,7 +4,9 @@
 		applyEmptyInputRegion,
 		applyRectsInputRegion,
 		getA11yStore,
+		LayerSurface,
 		MatIcon,
+		registerLayer,
 		type Rect
 	} from '#ui';
 	import { blurTarget } from '#ui/theme';
@@ -491,6 +493,35 @@
 		cancelSlideTick();
 		clearAllInputState();
 	});
+	let oskWinCleanup: (() => void) | null = null;
+	function handleOskWinBind(w: any | null): void {
+		oskWinCleanup?.();
+		oskWinCleanup = null;
+		if (!w) return;
+		const ret = attachWindow({ widget: w } as any);
+		if (typeof ret === 'function') oskWinCleanup = ret;
+	}
+
+	$effect(() =>
+		registerLayer('osk.keyboard', {
+			label: 'On-Screen Keyboard',
+			description: 'Touch-friendly virtual keyboard overlay',
+			icon: 'keyboard',
+			group: 'Overlays',
+			ownerModuleId: 'osk',
+			relatedPage: 'accessibility/input',
+			defaults: {
+				layer: 'overlay',
+				anchor: ['bottom', 'left', 'right'],
+				margin: { top: 0, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'none',
+				inputMode: 'full',
+				transition: 'slide',
+				durationMs: 200
+			}
+		})
+	);
 </script>
 
 {#snippet keyRow(row: readonly OskKeyDef[], rowIdx: number, rowInnerWidth: number, insetPx: number)}
@@ -553,20 +584,21 @@
 {/snippet}
 
 {#if windowVisible}
-	<window
-		class={['shell-osk-window', { 'tablet-mode': isTablet, 'split-mode': isSplit }]}
+	<LayerSurface
+		id="osk.keyboard"
 		namespace="shell-osk"
-		layer="overlay"
-		anchor={['bottom', 'left', 'right']}
-		exclusivity={settledExclusive ? metrics.deckHeight + metrics.bottomMargin : 'ignore'}
-		exclusive-edge="bottom"
-		keymode="none"
+		windowClass={['shell-osk-window', { 'tablet-mode': isTablet, 'split-mode': isSplit }]}
+		exclusivityOverride={settledExclusive ? metrics.deckHeight + metrics.bottomMargin : 'ignore'}
+		defaults={{
+			layer: 'overlay',
+			anchor: ['bottom', 'left', 'right'],
+			margin: { top: 0, right: 0, bottom: 0, left: 0 },
+			exclusivity: 'ignore',
+			keymode: 'none',
+			inputMode: 'full'
+		}}
 		{monitor}
-		visible={true}
-		decorated={false}
-		accessible-role="dialog"
-		aria-label="On-Screen Keyboard"
-		{@attach attachWindow}
+		onWindowBind={handleOskWinBind}
 	>
 		<box
 			class="osk-viewport"
@@ -598,7 +630,7 @@
 							valign="start"
 						>
 							<box
-								class="shell-surface-chrome blur-target blur-r-18 osk-deck osk-island"
+								class="shell-surface-chrome blur-target blur-r-card osk-deck osk-island"
 								width-request={metrics.islandWidth}
 								height-request={metrics.deckHeight}
 								orientation="vertical"
@@ -632,7 +664,7 @@
 							<box class="osk-split-gap" hexpand can-target={false} />
 
 							<box
-								class="shell-surface-chrome blur-target blur-r-18 osk-deck osk-island"
+								class="shell-surface-chrome blur-target blur-r-card osk-deck osk-island"
 								width-request={metrics.islandWidth}
 								height-request={metrics.deckHeight}
 								orientation="vertical"
@@ -665,7 +697,7 @@
 						</box>
 					{:else}
 						<box
-							class="shell-surface-chrome blur-target blur-r-18 osk-deck osk-deck-full"
+							class="shell-surface-chrome blur-target blur-r-card osk-deck osk-deck-full"
 							width-request={metrics.fullWidth}
 							height-request={metrics.deckHeight}
 							halign="center"
@@ -705,5 +737,5 @@
 				</box>
 			</fixed>
 		</box>
-	</window>
+	</LayerSurface>
 {/if}

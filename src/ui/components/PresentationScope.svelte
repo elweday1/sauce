@@ -8,17 +8,24 @@
 	 */
 	import { untrack, type Snippet } from 'svelte';
 	import type { PresentationMode } from '#host';
-	import { providePresentation } from '../lib/presentation.ts';
+	import { provideEmbeddedChrome, providePresentation, type ViewHeaderSink } from '../lib/presentation.ts';
 
 	let {
 		mode,
+		chromeless = false,
+		headerSink,
 		children
 	}: {
 		mode: PresentationMode;
+		/** When `true`, embedded `PanelShell` children suppress duplicate headers & outer chrome. */
+		chromeless?: boolean;
+		/** Receives the embedded view's header data so the host can render it. */
+		headerSink?: ViewHeaderSink;
 		children: Snippet;
 	} = $props();
 
 	providePresentation(untrack(() => mode));
+	provideEmbeddedChrome(untrack(() => chromeless), untrack(() => headerSink));
 </script>
 
 {@render children()}

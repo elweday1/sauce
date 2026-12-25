@@ -1,4 +1,6 @@
 import { exec, which } from '#sys/process';
+import { createSubscriber } from 'svelte/reactivity';
+import { registerGlance } from '#ui';
 import { parseCommandArgv, spawnInAppScope } from './app-scope.ts';
 import {
 	bindEvents,
@@ -53,7 +55,14 @@ export interface LauncherModuleConfig {
 	'gnome-search'?: boolean;
 }
 
-export type LauncherPosition = 'center' | 'top' | 'bottom-left';
+export type LauncherPosition = 'center' | 'top' | 'top-left' | 'bottom-left';
+
+/** Pure geometric anchor hint passed by any caller (launcher knows nothing about bars or panels). */
+export interface LauncherAnchorSpec {
+	readonly size?: number;
+	readonly marginEdge?: number;
+	readonly marginSide?: number;
+}
 
 export interface LauncherOverlayState {
 	open: boolean;
@@ -62,11 +71,22 @@ export interface LauncherOverlayState {
 	initialQuery?: string;
 	selectAll?: boolean;
 	positionOverride: LauncherPosition | null;
+	anchorOverride: LauncherAnchorSpec | null;
 }
 
 function normalizePosition(raw?: unknown): LauncherPosition | null {
-	if (raw === 'center' || raw === 'top' || raw === 'bottom-left') return raw;
+	if (raw === 'center' || raw === 'top' || raw === 'top-left' || raw === 'bottom-left') return raw;
 	return null;
+}
+
+function normalizeAnchor(raw?: unknown): LauncherAnchorSpec | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const a = raw as { size?: unknown; marginEdge?: unknown; marginSide?: unknown };
+	const out: { size?: number; marginEdge?: number; marginSide?: number } = {};
+	if (typeof a.size === 'number' && Number.isFinite(a.size)) out.size = a.size;
+	if (typeof a.marginEdge === 'number' && Number.isFinite(a.marginEdge)) out.marginEdge = a.marginEdge;
+	if (typeof a.marginSide === 'number' && Number.isFinite(a.marginSide)) out.marginSide = a.marginSide;
+	return Object.keys(out).length > 0 ? out : null;
 }
 
 export const LAUNCHER_TABS: ReadonlyArray<{
@@ -90,7 +110,7 @@ let activeLauncher: LauncherContract | null = null;
 let activeController: LauncherController | null = null;
 
 const channel = createStateChannel<LauncherOverlayState>(
-	{ open: false, tab: 'all', openSeq: 0, initialQuery: '', selectAll: false, positionOverride: null },
+	{ open: false, tab: 'all', openSeq: 0, initialQuery: '', selectAll: false, positionOverride: null, anchorOverride: null },
 	(snap) => slot.get()?.emit('launcher:state', snap)
 );
 
@@ -136,7 +156,7 @@ function launchExternalLauncher(cmd: string | string[]): void {
 
 export async function openLauncher(
 	category?: string,
-	opts?: { initialQuery?: string; selectAll?: boolean; position?: LauncherPosition | null }
+	opts?: { initialQuery?: string; selectAll?: boolean; position?: LauncherPosition | null; anchor?: LauncherAnchorSpec | null }
 ): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
 	const extCmd = getExternalLauncherCommand(slot.get()?.config);
 	const tab = normalizeLauncherTab(category);
@@ -151,7 +171,8 @@ export async function openLauncher(
 		openSeq: cur.openSeq + 1,
 		initialQuery: typeof opts?.initialQuery === 'string' ? opts.initialQuery : '',
 		selectAll: Boolean(opts?.selectAll),
-		positionOverride: opts?.position ?? null
+		positionOverride: opts?.position ?? null,
+		anchorOverride: opts?.anchor ?? null
 	});
 	return { open: true, external: false, tab };
 }
@@ -188,7 +209,7 @@ export function setLauncherTab(tab: LauncherTabId): void {
 
 export async function toggleLauncher(
 	category?: string,
-	opts?: { position?: LauncherPosition | null }
+	opts?: { position?: LauncherPosition | null; anchor?: LauncherAnchorSpec | null }
 ): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
 	const extCmd = getExternalLauncherCommand(slot.get()?.config);
 	const cur = channel.get();
@@ -288,22 +309,51 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 			});
 		}
 
+		let surfaceVisible = false;
+		let notifySurface: (() => void) | null = null;
+		const subscribeSurface = createSubscriber((update) => {
+			notifySurface = update;
+			return () => {
+				if (notifySurface === update) notifySurface = null;
+			};
+		});
+		const stopGlance = registerGlance('launcher', {
+			glance: () => {
+				subscribeSurface();
+				return {
+					icon: 'search',
+					tooltip: 'Search & Launcher (Right-click for quick wheel)',
+					available: !surfaceVisible,
+					primary: () => void toggleLauncher(undefined, { position: 'bottom-left' })
+				};
+			}
+		});
+
 		const offEvents = bindEvents(ctx, {
+			'launcher:surface': (payload: unknown) => {
+				const next = Boolean(
+					payload && typeof payload === 'object' && (payload as { visible?: unknown }).visible
+				);
+				if (next === surfaceVisible) return;
+				surfaceVisible = next;
+				notifySurface?.();
+			},
 			'launcher:open': (payload: unknown) => {
 				if (typeof payload === 'string') {
 					void openLauncher(payload);
 					return;
 				}
 				if (payload && typeof payload === 'object') {
-					const p = payload as { category?: unknown; initialQuery?: unknown; selectAll?: unknown; position?: unknown };
+					const p = payload as { category?: unknown; initialQuery?: unknown; selectAll?: unknown; position?: unknown; anchor?: unknown };
 					const category = p.category !== undefined ? String(p.category ?? '') : undefined;
 					const initialQuery = typeof p.initialQuery === 'string' ? p.initialQuery : undefined;
 					const selectAll = typeof p.selectAll === 'boolean' ? p.selectAll : undefined;
 					const position = normalizePosition(p.position);
+					const anchor = normalizeAnchor(p.anchor);
 					void openLauncher(
 						category,
-						initialQuery !== undefined || selectAll !== undefined || position !== null
-							? { initialQuery, selectAll, position }
+						initialQuery !== undefined || selectAll !== undefined || position !== null || anchor !== null
+							? { initialQuery, selectAll, position, anchor }
 							: undefined
 					);
 					return;
@@ -322,7 +372,9 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 							: undefined;
 				const position =
 					payload && typeof payload === 'object' ? normalizePosition((payload as { position?: unknown }).position) : null;
-				void toggleLauncher(category, position !== null ? { position } : undefined);
+				const anchor =
+					payload && typeof payload === 'object' ? normalizeAnchor((payload as { anchor?: unknown }).anchor) : null;
+				void toggleLauncher(category, position !== null || anchor !== null ? { position, anchor } : undefined);
 			},
 			'compositor:gesture-scrub': (ev: { target?: string; phase?: string; progress?: number }) => {
 				if (ev?.phase === 'End' && ev?.target === 'launcher' && Number(ev.progress ?? 0) >= 0.42) {
@@ -331,6 +383,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 			}
 		});
 		return () => {
+			stopGlance();
 			offEvents();
 			channel.reset();
 			activeController?.stop();
@@ -353,11 +406,11 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 				category: 'workspace',
 				label: 'Launcher',
 				description:
-					'Command palette (Spotlight / Vicinae style): compact mini mode, footer, size, screen position, keyboard navigation, result limit, and search sources',
+					'Command palette (Spotlight / Vicinae style): compact mini mode, footer, keyboard navigation, result limit, and search sources. Size, position, and motion live in Settings → Layers.',
 				icon: 'search',
 				order: 25,
 				keywords: ['raycast', 'apps', 'clipboard', 'emoji', 'calculator', 'files'],
-				relatedPages: ['workspace/dock', 'workspace/shortcuts', 'system/apps', 'system/nl-planner']
+				relatedPages: ['workspace/layers', 'workspace/dock', 'workspace/shortcuts', 'system/apps', 'system/nl-planner']
 			}
 		],
 		groups: [
@@ -365,7 +418,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 				id: 'launcher-layout',
 				page: 'workspace/launcher',
 				title: 'Layout & Chrome',
-				description: 'Window size, screen position, mini mode, and footer. Applies instantly to an open launcher.',
+				description: 'Mini mode, footer, and search input placement. Window size, position, and motion are configured in Settings → Layers.',
 				order: 10,
 				fields: [
 					owned.toggle('compactMode', true, {
@@ -380,20 +433,6 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						icon: 'dock_to_bottom'
 					}),
 					owned.select(
-						'position',
-						'top',
-						[
-							{ value: 'top', label: 'Top' },
-							{ value: 'center', label: 'Center' },
-							{ value: 'bottom-left', label: 'Bottom-Left (Start Menu)' }
-						],
-						{
-							label: 'Screen Position',
-							description: 'Placement of the launcher: top edge, centered, or bottom-left above the corner deck',
-							icon: 'align_vertical_center'
-						}
-					),
-					owned.select(
 						'searchPosition',
 						'auto',
 						[
@@ -406,25 +445,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 							description: 'Place the launcher textbox at the top or bottom of the dialog',
 							icon: 'vertical_align_bottom'
 						}
-					),
-					owned.slider('width', 770, {
-						label: 'Window Width',
-						description: 'Width of the launcher dialog (clamped to fit the monitor)',
-						icon: 'width',
-						min: 520,
-						max: 1100,
-						step: 10,
-						unit: 'px'
-					}),
-					owned.slider('height', 480, {
-						label: 'Expanded Height',
-						description: 'Height of the launcher once it shows results or an extension view',
-						icon: 'height',
-						min: 320,
-						max: 760,
-						step: 20,
-						unit: 'px'
-					})
+					)
 				]
 			},
 			{
@@ -487,13 +508,20 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 	ipc() {
 		const parseIpcArg = (
 			raw?: unknown
-		): { category?: string; position: LauncherPosition | null; initialQuery?: string; selectAll?: boolean } => {
-			if (!raw) return { position: null };
+		): {
+			category?: string;
+			position: LauncherPosition | null;
+			anchor: LauncherAnchorSpec | null;
+			initialQuery?: string;
+			selectAll?: boolean;
+		} => {
+			if (!raw) return { position: null, anchor: null };
 			const obj = parseJsonIpcArg(raw);
-			if (!obj) return { category: typeof raw === 'string' ? raw : undefined, position: null };
+			if (!obj) return { category: typeof raw === 'string' ? raw : undefined, position: null, anchor: null };
 			return {
 				category: obj.category !== undefined ? String(obj.category ?? '') : undefined,
 				position: normalizePosition(obj.position),
+				anchor: normalizeAnchor(obj.anchor),
 				initialQuery:
 					typeof obj.initialQuery === 'string'
 						? obj.initialQuery
@@ -505,15 +533,15 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 		};
 		return {
 			toggle: (arg?: unknown) => {
-				const { category, position } = parseIpcArg(arg);
-				return toggleLauncher(category, position !== null ? { position } : undefined);
+				const { category, position, anchor } = parseIpcArg(arg);
+				return toggleLauncher(category, position !== null || anchor !== null ? { position, anchor } : undefined);
 			},
 			open: (arg?: unknown) => {
-				const { category, position, initialQuery, selectAll } = parseIpcArg(arg);
+				const { category, position, anchor, initialQuery, selectAll } = parseIpcArg(arg);
 				return openLauncher(
 					category,
-					initialQuery !== undefined || selectAll !== undefined || position !== null
-						? { initialQuery, selectAll, position }
+					initialQuery !== undefined || selectAll !== undefined || position !== null || anchor !== null
+						? { initialQuery, selectAll, position, anchor }
 						: undefined
 				);
 			},

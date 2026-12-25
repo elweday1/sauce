@@ -1,4 +1,4 @@
-import { compileStyleRules } from '#ui';
+import { compileStyleRules, registerGlance } from '#ui';
 import { createModuleSlot, type ModuleBehavior } from '#host';
 import { imageFromRgbaBytes, type ImageHandle } from '#ui/image';
 import type { TrayContract, TrayIconPixmap } from './types.ts';
@@ -88,8 +88,25 @@ export const trayModule: ModuleBehavior<TrayModuleConfig> = {
 		}
 		const resolved = override ?? owned;
 		activeTray = resolved;
+		if (resolved) ctx.provide('tray', resolved);
+		const stopGlance = registerGlance('tray', {
+			glance: () => {
+				const t = getTrayService() ?? ctx.useOptional<TrayContract>('tray');
+				const items = Array.isArray(t?.items) ? t.items : [];
+				if (items.length === 0) return { icon: 'apps', available: false, preferStrip: true };
+				const pinned = items.filter((i) => i.visibility === 'visible');
+				return {
+					icon: 'apps',
+					badge: pinned.length > 0 ? pinned.length : undefined,
+					tooltip: `${items.length} tray ${items.length === 1 ? 'icon' : 'icons'}`,
+					available: true,
+					preferStrip: true
+				};
+			}
+		});
 
 		return () => {
+			stopGlance();
 			owned?.stop();
 			if (activeTray === resolved) activeTray = null;
 			unbind();

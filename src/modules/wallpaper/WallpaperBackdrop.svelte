@@ -9,7 +9,7 @@
 	 * + `Gtk.Picture` (zero 1x logical downscale, zero Cairo CPU upscaling).
 	 */
 	import { monitors } from '#sys/desktop';
-	import { requestThumbnailImage } from '#ui';
+	import { LayerSurface, registerLayer, requestThumbnailImage } from '#ui';
 	import {
 		imageToPaintable,
 		releaseImage,
@@ -165,18 +165,64 @@
 			cancelActiveLoad();
 		};
 	});
+	$effect(() => {
+		const offBg = registerLayer('wallpaper.backdrop', {
+			label: 'Wallpaper Backdrop',
+			description: 'Background wallpaper layer',
+			icon: 'wallpaper',
+			group: 'Background',
+			ownerModuleId: 'wallpaper',
+			relatedPage: 'look-and-feel/wallpaper',
+			defaults: {
+				layer: 'background',
+				anchor: ['top', 'bottom', 'left', 'right'],
+				margin: { top: 0, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'none',
+				inputMode: 'full',
+				transition: 'none',
+				durationMs: 0
+			}
+		});
+		const offOverview = registerLayer('wallpaper.overview', {
+			label: 'Overview Backdrop',
+			description: 'Blurred wallpaper layer for workspace overview',
+			icon: 'blur_on',
+			group: 'Background',
+			ownerModuleId: 'wallpaper',
+			relatedPage: 'look-and-feel/wallpaper',
+			defaults: {
+				layer: 'background',
+				anchor: ['top', 'bottom', 'left', 'right'],
+				margin: { top: 0, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'none',
+				inputMode: 'full',
+				transition: 'none',
+				durationMs: 0
+			}
+		});
+		return () => {
+			offBg();
+			offOverview();
+		};
+	});
 </script>
 
 {#if wallpaperStore.renderBuiltinSurface && wpPath}
-	<window
-		class="shell-wallpaper-window no-blur"
+	<LayerSurface
+		id="wallpaper.backdrop"
 		namespace="shell-wallpaper"
-		layer="background"
-		anchor="top bottom left right"
-		exclusivity="ignore"
-		keymode="none"
+		windowClass="shell-wallpaper-window no-blur"
+		defaults={{
+			layer: 'background',
+			anchor: ['top', 'bottom', 'left', 'right'],
+			margin: { top: 0, right: 0, bottom: 0, left: 0 },
+			exclusivity: 'ignore',
+			keymode: 'none',
+			inputMode: 'full'
+		}}
 		{monitor}
-		decorated={false}
 	>
 		<picture
 			{@attach attachPicture}
@@ -187,5 +233,5 @@
 			vexpand
 			accessible-role="presentation"
 		/>
-	</window>
+	</LayerSurface>
 {/if}

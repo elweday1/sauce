@@ -13,7 +13,9 @@
 		createDismissPolicy,
 		createPresence,
 		dismissTopmostSurface,
+		LayerSurface,
 		resolvePlacement,
+		type LayerEdge,
 		type LogicalSide
 	} from '#ui';
 	import { onFrame, scaleDuration } from '#ui/motion';
@@ -27,6 +29,7 @@
 		bodyClass = '',
 		bodyWidth = 320,
 		position = 'bottom',
+		exclusivity = 'ignore',
 		iconSize = 38,
 		monitor = undefined,
 		anchor = undefined,
@@ -50,7 +53,8 @@
 		revealerClass?: string;
 		bodyClass?: string;
 		bodyWidth?: number;
-		position?: DockPosition;
+		position?: DockPosition | 'top';
+		exclusivity?: 'ignore' | 'normal';
 		iconSize?: number;
 		monitor?: any;
 		anchor?: string;
@@ -96,7 +100,13 @@
 
 	const dockOffset = $derived(Math.max(76, iconSize + 36));
 	const logicalSide = $derived<LogicalSide>(
-		position === 'left' ? 'end' : position === 'right' ? 'start' : 'top'
+		position === 'left'
+			? 'end'
+			: position === 'right'
+				? 'start'
+				: position === 'top'
+					? 'bottom'
+					: 'top'
 	);
 	const placement = $derived(
 		resolvePlacement({
@@ -114,10 +124,14 @@
 				? 'left bottom'
 				: position === 'right'
 					? 'right bottom'
-					: `bottom ${defaultBottomAlign}`)
+					: position === 'top'
+						? 'top left'
+						: `bottom ${defaultBottomAlign}`)
 	);
-	const resolvedMarginBottom = $derived(marginBottom ?? (position === 'bottom' ? dockOffset : 24));
-	const resolvedMarginTop = $derived(marginTop ?? 0);
+	const resolvedMarginBottom = $derived(
+		marginBottom ?? (position === 'bottom' ? dockOffset : position === 'top' ? 0 : 24)
+	);
+	const resolvedMarginTop = $derived(marginTop ?? (position === 'top' ? dockOffset : 0));
 	const resolvedMarginRight = $derived(
 		marginRight ??
 			(sideDockOffset
@@ -138,12 +152,14 @@
 					? 24
 					: 0)
 	);
-	const revealTransitionType = $derived<'slide-up' | 'slide-right' | 'slide-left'>(
+	const revealTransitionType = $derived<'slide-up' | 'slide-down' | 'slide-right' | 'slide-left'>(
 		placement.physicalSide === 'right'
 			? 'slide-right'
 			: placement.physicalSide === 'left'
 				? 'slide-left'
-				: 'slide-up'
+				: placement.physicalSide === 'bottom'
+					? 'slide-down'
+					: 'slide-up'
 	);
 
 	// Dynamically fit window (grow AND shrink cleanly with zero hardcoded heights)
@@ -276,25 +292,54 @@
 			onCleanup?.();
 		};
 	});
+	let dismissCleanup: (() => void) | null = null;
+	function handlePopupWinBind(w: any | null): void {
+		dismissCleanup?.();
+		dismissCleanup = null;
+		if (!w) return;
+		const ret = attachDismissOnBlur({ widget: w } as any);
+		if (typeof ret === 'function') dismissCleanup = ret;
+	}
+	const anchorEdges = $derived(
+		resolvedAnchor
+			.split(/\s+/)
+			.filter((e): e is LayerEdge => e === 'top' || e === 'bottom' || e === 'left' || e === 'right')
+	);
 </script>
 
-<window
-	class={['shell-popover', windowClass, 'blur-r-card']}
+<LayerSurface
+	id={`dock.popup`}
 	{namespace}
-	layer="overlay"
-	anchor={resolvedAnchor}
-	layer-margin-bottom={resolvedMarginBottom}
-	layer-margin-top={resolvedMarginTop}
-	layer-margin-right={resolvedMarginRight}
-	layer-margin-left={resolvedMarginLeft}
-	exclusivity="ignore"
-	keymode="on-demand"
+	windowClass={['shell-popover', windowClass, 'blur-r-popover']}
+	exclusivityOverride={exclusivity}
+	defaults={{
+		layer: 'overlay',
+		anchor: anchorEdges,
+		margin: {
+			top: resolvedMarginTop,
+			right: resolvedMarginRight,
+			bottom: resolvedMarginBottom,
+			left: resolvedMarginLeft
+		},
+		exclusivity,
+		keymode: 'on-demand',
+		inputMode: 'full',
+		transition: 'slide',
+		durationMs: 180
+	}}
+	meta={{
+		label: 'Dock Popup',
+		description: 'Recents stack, Trash, and App Folder popups anchored to the dock',
+		icon: 'folder_open',
+		group: 'Dock',
+		ownerModuleId: 'dock',
+		relatedPage: 'workspace/dock'
+	}}
 	resizable={false}
 	{monitor}
-	decorated={false}
 	oncloserequest={() => requestClose()}
 	onkeydown={handleKeyDown}
-	{@attach attachDismissOnBlur}
+	onWindowBind={handlePopupWinBind}
 >
 	<revealer
 		class={revealerClass}
@@ -307,4 +352,4 @@
 			{@render children(requestClose)}
 		</box>
 	</revealer>
-</window>
+</LayerSurface>

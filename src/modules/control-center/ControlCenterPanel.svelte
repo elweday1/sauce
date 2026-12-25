@@ -44,8 +44,11 @@
 		MatIcon,
 		measureBounds,
 		PopoverHeader,
+		PresentationScope,
 		resolveActiveModuleHandle,
+		resolveGlance,
 		ShellBoundary,
+		SurfaceFrame,
 		useCapability,
 		useDelayedPresence,
 		useLazySurfaceComponent,
@@ -53,6 +56,7 @@
 		hasSurface,
 		resolveSurfaceLoader
 	} from '#ui';
+	import type { ViewHeader } from '#ui';
 	import {
 		ADD_SUBPAGE_ID,
 		CC_GRID_COLS,
@@ -398,6 +402,10 @@
 	);
 	const renderedInlineId = $derived(inlinePresence.renderedId);
 
+	let inlineView = $state.raw<ViewHeader | null>(null);
+	function handleInlineHeader(header: ViewHeader | null): void {
+		inlineView = header;
+	}
 	const inlineLoader = useLazySurfaceComponent({
 		getId: () => renderedInlineId,
 		getReloadRev: () => reloadRev,
@@ -738,6 +746,7 @@
 				{span}
 				{rowSpan}
 				icon="do_not_disturb_on"
+				tone="danger"
 				iconFilled={dndOn}
 				title="Do Not Disturb"
 				shortTitle="DND"
@@ -786,6 +795,23 @@
 				onExpand={() => { if (hasPanel) ccGrid.toggleInline(id); }}
 				onClose={handleClose}
 				onclose={handleClose}
+			/>
+		{:else if resolveGlance(id)}
+			{@const glance = resolveGlance(id)!}
+			<ControlTile
+				{span}
+				{rowSpan}
+				icon={glance.icon ?? meta.icon}
+				iconFilled={Boolean(glance.active)}
+				title={meta.label}
+				shortTitle={glance.label ?? meta.label}
+				subtitle={[glance.label, glance.sublabel].filter(Boolean).join(' · ')}
+				tone={glance.tone === 'info' || glance.tone === 'secondary' || glance.tone === 'success' || glance.tone === 'warning' || glance.tone === 'danger' ? glance.tone : undefined}
+				active={Boolean(glance.active)}
+				tooltip={glance.tooltip ?? ''}
+				expanded={ccGrid.inlineExpandedId === id || ccGrid.activeSubpage === id}
+				onAction={glance.primary}
+				onExpand={hasPanel ? () => ccGrid.toggleInline(id) : undefined}
 			/>
 		{:else}
 			<ControlTile
@@ -927,49 +953,58 @@
 						<label xalign={0} class="shell-pop-sub shell-num" hexpand ellipsize="end" width-chars={1}>{headerSubtitle}</label>
 					</box>
 					<box spacing={6} valign="center" hexpand={false}>
-						<button
-							class="shell-icon-btn sm"
-							valign="center"
-							halign="center"
-							width-request={34}
-							height-request={34}
-							focusable
-							aria-label="Open Settings"
-							tooltip="Settings (Mod+,)"
-							onclick={() => { handleClose(); activeCtx?.emit('host:settings-open', {}); }}
-						>
-							<MatIcon name="settings" size={16} center />
-						</button>
-						<button
-							class="shell-icon-btn sm"
-							valign="center"
-							halign="center"
-							width-request={34}
-							height-request={34}
-							focusable
-							aria-label="Customize Control Center tiles"
-							tooltip="Customize Tiles"
-							onclick={() => ccGrid.toggleEditMode(true)}
-						>
-							<MatIcon name="edit" size={15} center />
-						</button>
-						<button
-							class="shell-icon-btn sm danger cc-power-btn"
-							valign="center"
-							halign="center"
-							width-request={34}
-							height-request={34}
-							focusable
-							aria-label="Open Power Menu"
-							tooltip="Power Menu"
-							onclick={() => {
-								const c = activeCtx;
-								handleClose();
-								setTimeout(() => c?.emit('powermenu:open'), 16);
-							}}
-						>
-							<MatIcon name="power_settings_new" size={16} center />
-						</button>
+						<SurfaceFrame class="cc-hdr-btn-frame" hexpand={false} vexpand={false} valign="center">
+							<button
+								type="child"
+								class="shell-icon-btn sm"
+								valign="center"
+								halign="center"
+								width-request={34}
+								height-request={34}
+								focusable
+								aria-label="Open Settings"
+								tooltip="Settings (Mod+,)"
+								onclick={() => { handleClose(); activeCtx?.emit('host:settings-open', {}); }}
+							>
+								<MatIcon name="settings" size={16} center />
+							</button>
+						</SurfaceFrame>
+						<SurfaceFrame class="cc-hdr-btn-frame" hexpand={false} vexpand={false} valign="center">
+							<button
+								type="child"
+								class="shell-icon-btn sm"
+								valign="center"
+								halign="center"
+								width-request={34}
+								height-request={34}
+								focusable
+								aria-label="Customize Control Center tiles"
+								tooltip="Customize Tiles"
+								onclick={() => ccGrid.toggleEditMode(true)}
+							>
+								<MatIcon name="edit" size={15} center />
+							</button>
+						</SurfaceFrame>
+						<SurfaceFrame class="cc-hdr-btn-frame" hexpand={false} vexpand={false} valign="center">
+							<button
+								type="child"
+								class="shell-icon-btn sm danger cc-power-btn"
+								valign="center"
+								halign="center"
+								width-request={34}
+								height-request={34}
+								focusable
+								aria-label="Open Power Menu"
+								tooltip="Power Menu"
+								onclick={() => {
+									const c = activeCtx;
+									handleClose();
+									setTimeout(() => c?.emit('powermenu:open'), 16);
+								}}
+							>
+								<MatIcon name="power_settings_new" size={16} center />
+							</button>
+						</SurfaceFrame>
 					</box>
 				</box>
 			{/if}
@@ -1138,16 +1173,27 @@
 				{#if renderedInlineId !== null}
 					{@const inlineMeta = getTileMeta(renderedInlineId)}
 					<box class="shell-card compact cc-inline-drawer" orientation="vertical" spacing={8} hexpand>
-						<box class="cc-inline-header" spacing={8} valign="center" hexpand>
-							<MatIcon name={inlineMeta.icon} size={16} class="cc-badge-icon" center />
-							<label xalign={0} class="cc-inline-title" hexpand ellipsize="end" width-chars={1}>{inlineMeta.label}</label>
-							<button class="shell-icon-btn sm cc-inline-btn" width-request={26} height-request={26} valign="center" focusable aria-label={`Open full ${inlineMeta.label} view`} tooltip="Full View" onclick={() => ccGrid.promoteInlineToSubpage()}>
-								<MatIcon name="open_in_full" size={13} center />
-							</button>
-							<button class="shell-icon-btn sm cc-inline-btn" width-request={26} height-request={26} valign="center" focusable aria-label={`Collapse ${inlineMeta.label}`} tooltip="Collapse" onclick={() => ccGrid.closeInline()}>
-								<MatIcon name="close" size={14} center />
-							</button>
-						</box>
+						<PopoverHeader
+							title={inlineView?.title ?? inlineMeta.label}
+							subtitle={inlineView?.subtitle}
+							icon={inlineView?.icon ?? inlineMeta.icon}
+							compact={true}
+							actionItems={inlineView?.actions ?? []}
+							toggle={inlineView?.toggle}
+						>
+							{#snippet actions()}
+								<SurfaceFrame class="cc-hdr-btn-frame" hexpand={false} vexpand={false} valign="center">
+									<button type="child" class="shell-icon-btn sm cc-inline-btn" width-request={26} height-request={26} hexpand={false} vexpand={false} halign="center" valign="center" focusable aria-label={`Open full ${inlineMeta.label} view`} tooltip="Full View" onclick={() => ccGrid.promoteInlineToSubpage()}>
+										<MatIcon name="open_in_full" size={13} center />
+									</button>
+								</SurfaceFrame>
+								<SurfaceFrame class="cc-hdr-btn-frame" hexpand={false} vexpand={false} valign="center">
+									<button type="child" class="shell-icon-btn sm cc-inline-btn" width-request={26} height-request={26} hexpand={false} vexpand={false} halign="center" valign="center" focusable aria-label={`Collapse ${inlineMeta.label}`} tooltip="Collapse" onclick={() => ccGrid.closeInline()}>
+										<MatIcon name="close" size={14} center />
+									</button>
+								</SurfaceFrame>
+							{/snippet}
+						</PopoverHeader>
 
 						<scrolledwindow
 							class="cc-inline-scroll"
@@ -1157,7 +1203,9 @@
 							propagate-natural-height={true}
 							max-content-height={Math.min(340, Math.round(gridMaxHeight * 0.58))}
 						>
-							{@render renderDetailSurface(renderedInlineId, inlineLoader, () => ccGrid.closeInline(), true)}
+							<PresentationScope mode="subpage" chromeless={true} headerSink={handleInlineHeader}>
+								{@render renderDetailSurface(renderedInlineId, inlineLoader, () => ccGrid.closeInline(), true)}
+							</PresentationScope>
 						</scrolledwindow>
 					</box>
 				{/if}
@@ -1170,7 +1218,7 @@
 						{@const isCur = p === ccGrid.activePage}
 						<button
 							{@attach attachPageTabWidget(p)}
-							class="cc-page-dot"
+							class="cc-page-dot shell-page-dot"
 							class:active={isCur}
 							class:drop-target={ccGrid.editMode && dnd.draggingId !== null && dragHoverPage === p}
 							focusable
@@ -1185,7 +1233,7 @@
 					{#if ccGrid.editMode}
 						<button
 							{@attach attachAddPageBtn}
-							class="cc-page-dot cc-page-dot-add"
+							class="cc-page-dot cc-page-dot-add shell-page-dot"
 							class:drop-target={dnd.draggingId !== null && dragHoverPage === 'new'}
 							focusable
 							aria-label="Add page"

@@ -89,8 +89,14 @@
 	let ctxMenu: ContextMenuApi | null = null;
 	const isPanelOpen = $derived(Boolean(active || popOpen));
 
+	const holdId = `media-pill:${Math.random().toString(36).slice(2, 8)}`;
 	$effect(() => {
-		onPopoverOpenChange?.(isPanelOpen);
+		const held = isPanelOpen;
+		onPopoverOpenChange?.(held);
+		resolvedCtx?.emit?.('media:hold', { id: holdId, held });
+		return () => {
+			if (held) resolvedCtx?.emit?.('media:hold', { id: holdId, held: false });
+		};
 	});
 
 	let scrollAccumPx = 0;
@@ -283,7 +289,11 @@
 			onclick={openPanelOrPopover}
 		>
 			<ContextMenu label="Media player actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
-			<box class="media-info-strip" spacing={fillHeight ? 9 : 7} valign="center">
+			<box
+				class="media-info-strip"
+				spacing={fillHeight ? 9 : 7}
+				valign="center"
+			>
 				<box class="media-pill-art-wrap" valign="center">
 					{#if media.artLocalPath}
 						<CoverImage file={media.artLocalPath} width={artSize} height={artSize} radius={artRadius} />

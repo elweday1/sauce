@@ -13,6 +13,7 @@
 	import { elasticTabIndicator } from '../lib/motion.ts';
 	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import MatIcon from './Icon.svelte';
+	import SurfaceFrame from './SurfaceFrame.svelte';
 	import type { SegmentOption } from '../lib/types.ts';
 
 	export type { SegmentOption };
@@ -38,7 +39,9 @@
 {#if segmentedSkin}
 	{@render segmentedSkin({ options, value, activeIndex, label, onchange })}
 {:else}
+<SurfaceFrame class="shell-segmented-frame" hexpand={false} vexpand={false} valign="center">
 <overlay
+	type="child"
 	class="shell-segmented shell-segmented-elastic"
 	{@attach elasticTabIndicator({
 		getIndex: () => activeIndex,
@@ -79,4 +82,5 @@
 		{/each}
 	</grid>
 </overlay>
+</SurfaceFrame>
 {/if}

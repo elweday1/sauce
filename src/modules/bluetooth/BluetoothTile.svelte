@@ -67,6 +67,7 @@
 		{span}
 		{icon}
 		iconFilled={bt.powered}
+		tone="secondary"
 		title="Bluetooth"
 		{shortTitle}
 		{subtitle}

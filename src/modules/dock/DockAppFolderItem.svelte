@@ -230,7 +230,7 @@
 	/>
 
 	<button
-		class="dock-item dock-app-folder-btn"
+		class="dock-item dock-app-folder-btn shell-dock-item"
 		class:active={isOpen}
 		class:dnd-folder-target={isDropTarget}
 		hexpand
@@ -335,9 +335,7 @@
 				</fixed>
 			</overlay>
 
-			{#if position === 'bottom'}
-				<box class="dock-dots horizontal" halign="center" />
-			{:else if position === 'left'}
+			{#if position === 'left'}
 				<box class="dock-dots vertical" valign="center" />
 			{/if}
 		</box>

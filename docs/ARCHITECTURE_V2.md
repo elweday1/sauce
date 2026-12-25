@@ -4,9 +4,9 @@
 
 **Generated:** 2026-12-23  
 **Companions:**
-- [POLISH_PLAN.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/POLISH_PLAN.md) — Immediate polish checklist (blur halos, material parity, latency, RTL prep)
-- [DEDUPLICATION_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/DEDUPLICATION_AUDIT.md) — Measured structural & non-structural LOC reduction blueprint
-- [CONSISTENCY_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/CONSISTENCY_AUDIT.md) — Measured drift in colors, curves, durations, typography & pipelines
+- [archive/POLISH_PLAN.md](archive/POLISH_PLAN.md) — Immediate polish checklist (blur halos, material parity, latency, RTL prep)
+- [archive/DEDUPLICATION_AUDIT.md](archive/DEDUPLICATION_AUDIT.md) — Measured structural & non-structural LOC reduction blueprint
+- [archive/CONSISTENCY_AUDIT.md](archive/CONSISTENCY_AUDIT.md) — Measured drift in colors, curves, durations, typography & pipelines
 
 ---
 

@@ -19,7 +19,8 @@
 		createDismissPolicy,
 		dismissTopmostSurface,
 		getA11yStore,
-		MatIcon
+		MatIcon,
+		registerLayer
 	} from '#ui';
 	import type { VisibleWindowRect } from './deps.types.ts';
 	import {
@@ -60,6 +61,47 @@
 		type CaptureRect,
 		type CaptureScope
 	} from './capture-engine.svelte.ts';
+
+	$effect(() => {
+		const offCountdown = registerLayer('capture.countdown', {
+			label: 'Capture Countdown',
+			description: 'Countdown pill shown before timed screenshots/recordings',
+			icon: 'timer',
+			group: 'Capture',
+			ownerModuleId: 'capture',
+			defaults: {
+				layer: 'overlay',
+				anchor: ['top'],
+				margin: { top: 28, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'exclusive',
+				inputMode: 'full',
+				transition: 'fade',
+				durationMs: 140
+			}
+		});
+		const offRecording = registerLayer('capture.recording', {
+			label: 'Recording Indicator',
+			description: 'Active screen recording timer and stop button',
+			icon: 'radio_button_checked',
+			group: 'Capture',
+			ownerModuleId: 'capture',
+			defaults: {
+				layer: 'overlay',
+				anchor: ['top', 'right'],
+				margin: { top: 18, right: 18, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'none',
+				inputMode: 'full',
+				transition: 'fade',
+				durationMs: 140
+			}
+		});
+		return () => {
+			offCountdown();
+			offRecording();
+		};
+	});
 
 	let {
 		ctx,

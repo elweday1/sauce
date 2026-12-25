@@ -57,7 +57,7 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 				icon: 'dock_to_bottom',
 				order: 20,
 				keywords: ['app bar', 'pinned apps'],
-				relatedPages: ['workspace/bar', 'workspace/launcher', 'look-and-feel/theme']
+				relatedPages: ['workspace/layers', 'workspace/launcher', 'look-and-feel/theme']
 			}
 		],
 		groups: [
@@ -90,6 +90,14 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 						max: 72,
 						step: 2,
 						unit: 'px'
+					}),
+					owned.slider('magnification', 0.28, {
+						label: 'Hover Magnification',
+						description: 'Extra scale applied to icons under the pointer (0 disables magnification)',
+						icon: 'zoom_in',
+						min: 0,
+						max: 0.6,
+						step: 0.02
 					}),
 					owned.slider('margin', 0, {
 						label: 'Edge Margin',

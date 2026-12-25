@@ -13,6 +13,7 @@
 	import SettingsFieldRow from './SettingsFieldRow.svelte';
 	import SystemPages from './SystemPages.svelte';
 	import ThemeStudioPage from './ThemeStudioPage.svelte';
+	import LayersPage from './LayersPage.svelte';
 
 	let {
 		host,
@@ -1206,6 +1207,8 @@
 								<SystemPages {host} pageId={activePage.page.id} />
 							{:else if activePage.page.id === 'look-and-feel/theme'}
 								<ThemeStudioPage {host} />
+							{:else if activePage.page.id === 'workspace/layers'}
+								<LayersPage {host} onNavigate={(pid) => navigateTo(pid)} />
 							{/if}
 
 							<!-- Custom `presentation="settings"` Panes -->

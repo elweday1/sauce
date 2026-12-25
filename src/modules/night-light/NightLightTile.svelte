@@ -55,6 +55,7 @@
 	<ControlTile
 		{span}
 		icon="nightlight"
+		tone="warning"
 		iconFilled={nl.enabled}
 		iconClass={nl.enabled && nl.hdrConflict ? 'shell-warn-icon' : ''}
 		title="Night Light"

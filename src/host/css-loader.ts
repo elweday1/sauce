@@ -7,7 +7,9 @@
  * 3. Per-module layout layer (`module:<moduleId>[:<subId>]`) — priority 550,
  *    registered ONLY when a module starts and cleanly removed when stopped or reloaded
  * 4. Theme skin layer (`glass` / `glass-light` / `high-contrast`
- *    or custom `~/.config/shell/themes/<name>.css`) — priority 620 (ALWAYS wins over BASE + MODULE)
+ *    or custom `~/.config/shell/themes/<name>.css`) — priority 620 (ALWAYS wins over BASE + MODULE;
+ *    generic control contracts like `entry.shell-input-bare` are appended inside this layer so
+ *    explicit opt-outs still win by specificity over the skin's generic element rules)
  * 5. Theme token override layer (`theme:tokens` from KDL `theme { ... }`) — priority 640
  * 6. Accessibility & adaptive runtime layer (`base:a11y`) — priority 660
  * 7. User override layer (`~/.config/shell/style.css` / `theme.css`) — priority 800
@@ -20,6 +22,7 @@ import type { HostThemeConfig } from './config.ts';
 import { getUserConfigDir, readTextFileSync } from './env.ts';
 import { getHostPlatform, type HostCssBackendProvider } from './platform.ts';
 import { pickReadableOnColor } from '../sys/color.ts';
+import { SHELL_CONTRACT_CSS } from './theme-compiler.ts';
 
 /** GTK4-compatible CSS cascade priorities for each host layer. */
 export const HOST_CSS_PRIORITY = Object.freeze({
@@ -649,7 +652,12 @@ export class HostCssLoader {
 		const themeCss = rawThemeCss ? extractThemeVariantCss(rawThemeCss, variant) : '';
 
 		if (themeCss.trim()) {
-			this.applyLayer('theme:skin', themeCss, HOST_CSS_PRIORITY.THEME);
+			// Append the generic control contracts INSIDE the skin layer: GTK resolves style
+			// providers by priority first, so opt-out contracts like `entry.shell-input-bare`
+			// could never win over a skin's own `entry { ... }` rules from any lower layer.
+			// Inside the skin provider they win by selector specificity instead, while a skin
+			// can still restyle a bare input deliberately by targeting `.shell-input-bare`.
+			this.applyLayer('theme:skin', `${themeCss}\n${SHELL_CONTRACT_CSS}`, HOST_CSS_PRIORITY.THEME);
 		} else {
 			this.removeLayer('theme:skin');
 		}

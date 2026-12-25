@@ -32,6 +32,7 @@ import {
 	writeTextFileAsync
 } from './env.ts';
 import { getHostPlatform } from './platform.ts';
+import { buildThemeShaderSyncPayload } from './theme-shader-sync.ts';
 import type { ShellHost } from './index.ts';
 import {
 	buildDesignTokenMap,
@@ -1048,6 +1049,8 @@ export class HostThemeManager {
 
 	private supportsDynamicWallpaperPalette(): boolean {
 		const meta = this.resolveMeta(this.activeStyle);
+		const manifest = this.getEffectiveManifest(meta);
+		if (manifest?.wallpaper?.dynamic === false) return false;
 		return this.isDynamicPaletteEnabled(meta);
 	}
 
@@ -1349,6 +1352,14 @@ export class HostThemeManager {
 				});
 			}
 		}
+
+		// Sync generic theme-declared compositor shader program & uniforms (zero hardcoded theme names).
+		const themeDir = meta.themeDir ?? `${this.themesDir}/${this.activeStyle}`;
+		const shaderSync = buildThemeShaderSyncPayload(manifest, themeDir, this.computeEffectivePalette(), payload.isLight);
+		this.host.emit(
+			'compositor:sync-theme-shader',
+			(shaderSync ?? { program: null, enabled: false }) as unknown as Record<string, unknown>
+		);
 	}
 
 	private emitThemeChanged(snapshot: ThemeSnapshot, notify: boolean): void {

@@ -82,6 +82,7 @@
 <ControlTile
 	{span}
 	icon={!notifications ? 'notifications_off' : isActive ? activeDef.icon : 'do_not_disturb_on'}
+	tone="danger"
 	iconFilled={isActive}
 	title="Focus"
 	shortTitle={isActive ? activeDef.shortLabel : 'Focus'}

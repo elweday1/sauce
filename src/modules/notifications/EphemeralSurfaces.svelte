@@ -20,10 +20,14 @@
 		AudioVisualizer,
 		CoverImage,
 		createModalTransition,
+		LayerSurface,
 		MatIcon,
 		OverlayShell,
 		passthroughInputRegion,
 		probeImageFileSize,
+		registerLayer,
+		resolveLayer,
+		resolveLayerTransitionOptions,
 		useMonitorMetrics
 	} from '#ui';
 	import { ephemeralStore, type PreviewPayload, type PromptPayload } from './ephemeral-store.svelte.ts';
@@ -36,8 +40,116 @@
 		isTablet?: boolean;
 	} = $props();
 
+	const osdPillSpec = $derived(resolveLayer('osd.pill'));
+	const osdPillMotion = $derived(
+		resolveLayerTransitionOptions(osdPillSpec, 220, 220, {
+			fromY: 20,
+			exitY: 16,
+			enterDurationSec: 0.38,
+			enterBounce: 0.14,
+			exitDurationSec: 0.2
+		})
+	);
+	const osdPreviewSpec = $derived(resolveLayer('osd.preview'));
+	const osdPreviewMotion = $derived(
+		resolveLayerTransitionOptions(osdPreviewSpec, 200, 240, {
+			fromX: 28,
+			exitX: 28,
+			enterDurationSec: 0.34,
+			enterBounce: 0.12,
+			exitDurationSec: 0.23
+		})
+	);
+
 	const monMetrics = useMonitorMetrics({ getMonitor: () => monitor, fallbackWidth: 1280 });
 	const promptWidth = $derived(monMetrics.dialogWidth(410, 260, 24));
+
+	// Register all OSD/ephemeral layers with Settings → Layers on mount (visible even when idle).
+	$effect(() => {
+		const offPill = registerLayer('osd.pill', {
+			label: 'OSD Pill',
+			description: 'Unified transient pill for volume, brightness, toggles, media, and feedback',
+			icon: 'tune',
+			group: 'OSDs',
+			ownerModuleId: 'notifications',
+			supportsTimeout: true,
+			defaults: {
+				layer: 'overlay',
+				anchor: ['bottom'],
+				margin: { top: 0, right: 0, bottom: 58, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'none',
+				inputMode: 'passthrough',
+				transition: 'auto',
+				durationMs: 180,
+				timeoutMs: 2200
+			}
+		});
+		const offFlash = registerLayer('osd.flash', {
+			label: 'Visual Alert Flash',
+			description: 'Screen-edge flash for hearing-accessibility alerts',
+			icon: 'flash_on',
+			group: 'OSDs',
+			ownerModuleId: 'notifications',
+			defaults: {
+				layer: 'overlay',
+				anchor: ['top', 'bottom', 'left', 'right'],
+				margin: { top: 0, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'none',
+				inputMode: 'passthrough',
+				transition: 'fade',
+				durationMs: 180
+			}
+		});
+		const offPreview = registerLayer('osd.preview', {
+			label: 'Floating Preview Card',
+			description: 'Draggable preview card for screenshots, downloads, and connected devices',
+			icon: 'preview',
+			group: 'OSDs',
+			ownerModuleId: 'notifications',
+			supportsTimeout: true,
+			defaults: {
+				layer: 'top',
+				anchor: ['bottom', 'right'],
+				margin: { top: 0, right: 20, bottom: 20, left: 0 },
+				exclusivity: 'ignore',
+				keymode: 'none',
+				inputMode: 'full',
+				transition: 'slide',
+				durationMs: 200,
+				timeoutMs: 5500
+			}
+		});
+		return () => {
+			offPill();
+			offFlash();
+			offPreview();
+		};
+	});
+
+	let meterWinCleanups: Array<() => void> = [];
+	function handleMeterWinBind(w: any | null): void {
+		for (const fn of meterWinCleanups) fn();
+		meterWinCleanups = [];
+		if (!w) return;
+		for (const attach of [osdTransition.attachWindow, attachMeterWinRef]) {
+			const ret = attach({ widget: w } as any);
+			if (typeof ret === 'function') meterWinCleanups.push(ret);
+		}
+	}
+
+	let cardWinCleanups: Array<() => void> = [];
+	function handleCardWinBind(w: any | null): void {
+		for (const fn of cardWinCleanups) fn();
+		cardWinCleanups = [];
+		if (!w) return;
+		for (const attach of [cardTransition.attachWindow, attachCardWinRef]) {
+			const ret = attach({ widget: w } as any);
+			if (typeof ret === 'function') cardWinCleanups.push(ret);
+		}
+		announce(w, `${renderedCard?.title ?? ''}${renderedCard?.detail ? `. ${renderedCard.detail}` : ''}`, 'medium');
+	}
 
 	/* === 1. Unified Toast / OSD Capsule Lifecycle === */
 	let meterMounted = $state(false);
@@ -151,16 +263,10 @@
 			getClosing: () => meterExiting
 		},
 		{
-			enterDurationMs: 220,
-			exitDurationMs: 220,
+			get enterDurationMs() { return osdPillMotion.enterDurationMs; },
+			get exitDurationMs() { return osdPillMotion.exitDurationMs; },
 			blurFadeMs: 175,
-			spring: {
-				fromY: 26,
-				exitY: 18,
-				enterDurationSec: 0.38,
-				enterBounce: 0.28,
-				exitDurationSec: 0.20
-			}
+			get spring() { return osdPillMotion.spring as any; }
 		}
 	);
 
@@ -275,16 +381,9 @@
 			getClosing: () => cardExiting
 		},
 		{
-			enterDurationMs: 200,
-			exitDurationMs: 240,
-			spring: {
-				fromY: 20,
-				exitX: -12,
-				exitY: 12,
-				enterDurationSec: 0.34,
-				enterBounce: 0.24,
-				exitDurationSec: 0.23
-			},
+			get enterDurationMs() { return osdPreviewMotion.enterDurationMs; },
+			get exitDurationMs() { return osdPreviewMotion.exitDurationMs; },
+			get spring() { return osdPreviewMotion.spring as any; },
 			onHidden: () => {
 				stopCardExitGlide();
 				if (!ephemeralStore.card) renderedCard = null;
@@ -493,19 +592,22 @@
 
 <!-- 1. Unified Ephemeral Toast / OSD Pill (`toast`) -->
 {#if meterMounted && !(o.kind === 'feedback' && renderedCard)}
-	<window
-		{@attach osdTransition.attachWindow}
-		{@attach attachMeterWinRef}
-		{@attach o.interactive ? setup(() => {}) : attachPassthrough}
-		class={['shell-osd-window', { 'tablet-mode': isTablet }]}
+	<LayerSurface
+		id="osd.pill"
 		namespace="shell-osd"
-		layer="overlay"
-		anchor="bottom"
-		layer-margin-bottom={58}
-		exclusivity="ignore"
-		keymode="none"
+		windowClass={['shell-osd-window', { 'tablet-mode': isTablet }]}
+		inputModeOverride={o.interactive ? 'full' : 'passthrough'}
+		defaults={{
+			layer: 'overlay',
+			anchor: ['bottom'],
+			margin: { top: 0, right: 0, bottom: 58, left: 0 },
+			exclusivity: 'ignore',
+			keymode: 'none',
+			inputMode: 'passthrough'
+		}}
 		{monitor}
 		decorated={false}
+		onWindowBind={handleMeterWinBind}
 	>
 		<overlay class="osd-root">
 			<box type="child" class="osd-viewport" height-request={124} valign="end" halign="center">
@@ -805,22 +907,26 @@
 				</fixed>
 			</box>
 		</overlay>
-	</window>
+	</LayerSurface>
 {/if}
 
 <!-- 2. Visual Alert Flash (`flash`) -->
 {#if ephemeralStore.flashActive}
-	<window
-		{@attach attachPassthrough}
-		class="shell-visual-flash-window no-blur"
+	<LayerSurface
+		id="osd.flash"
 		namespace="shell-visual-flash"
-		layer="overlay"
-		anchor="top bottom left right"
-		exclusivity="ignore"
-		keymode="none"
+		windowClass="shell-visual-flash-window no-blur"
+		defaults={{
+			layer: 'overlay',
+			anchor: ['top', 'bottom', 'left', 'right'],
+			margin: { top: 0, right: 0, bottom: 0, left: 0 },
+			exclusivity: 'ignore',
+			keymode: 'none',
+			inputMode: 'passthrough'
+		}}
 		{monitor}
 		decorated={false}
-		can-target={false}
+		canTarget={false}
 	>
 		<box
 			class="osd-visual-flash-border"
@@ -831,7 +937,7 @@
 			accessible-role="alert"
 			aria-label="Visual notification alert"
 		/>
-	</window>
+	</LayerSurface>
 {/if}
 
 <!-- 3. Rich Floating Draggable Preview Card (`preview`) -->
@@ -839,23 +945,22 @@
 	{@const card = renderedCard}
 	{@const primaryAction = card.actions?.find((a) => a.primary) ?? card.actions?.[0] ?? null}
 	{@const secondaryActions = (card.actions ?? []).filter((a) => a !== primaryAction)}
-	<window
-		class={['shell-ui-card-window', { 'tablet-mode': isTablet }]}
+	<LayerSurface
+		id="osd.preview"
 		namespace="shell-capture-thumb"
-		layer="top"
-		anchor="bottom right"
-		layer-margin-bottom={cardMarginBottom}
-		layer-margin-right={cardMarginRight}
-		exclusivity="ignore"
-		keymode="none"
+		windowClass={['shell-ui-card-window', { 'tablet-mode': isTablet }]}
+		defaults={{
+			layer: 'top',
+			anchor: ['bottom', 'right'],
+			margin: { top: 0, right: cardMarginRight, bottom: cardMarginBottom, left: 0 },
+			exclusivity: 'ignore',
+			keymode: 'none',
+			inputMode: 'full'
+		}}
 		resizable={false}
 		{monitor}
 		decorated={false}
-		{@attach cardTransition.attachWindow}
-		{@attach attachCardWinRef}
-		{@attach setup((w: any) => {
-			announce(w, `${card.title}${card.detail ? `. ${card.detail}` : ''}`, 'medium');
-		})}
+		onWindowBind={handleCardWinBind}
 	>
 		<overlay class="osd-root">
 			<box
@@ -1119,7 +1224,7 @@
 				</fixed>
 			</box>
 		</overlay>
-	</window>
+	</LayerSurface>
 {/if}
 
 <!-- 4. Persistent Notification-Style Prompt (`prompt` — Polkit auth, Bluetooth PIN) -->

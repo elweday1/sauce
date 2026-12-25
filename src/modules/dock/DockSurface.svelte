@@ -33,6 +33,7 @@
 		applyA11yToWindow,
 		applyEmptyInputRegion,
 		applyRectsInputRegion,
+		registerInputRegionProvider,
 		clearInputRegion,
 		clearTimerMap,
 		collectWindowMenuItems,
@@ -47,14 +48,18 @@
 		getEdgeRevealTransition,
 		measureBounds,
 		isOutputFullscreen,
+		LayerSurface,
 		LiveThumbFrame,
 		MatIcon,
 		memoAttach,
 		openUriInAppScope,
 		pruneKeyedMaps,
 		pruneMonitorRecord,
+		registerLayer,
+		registerSlot,
 		resolveTargetMonitorKey,
 		splitCompositeKey,
+		getEdgeStripGeometry,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -98,6 +103,7 @@
 		marginRight: number;
 		marginTop: number;
 		marginBottom: number;
+		exclusivity?: 'ignore' | 'normal';
 	}
 	interface ShelvedPreviewItem {
 		id: string;
@@ -117,6 +123,16 @@
 	const a11yStore = getA11yStore();
 	const thumbs = $derived(dockStore.resolvedThumbs);
 	const isVertical = $derived(dockStore.isVertical);
+	const hostedStrip = $derived(
+		cfg.position === 'bottom'
+			? getEdgeStripGeometry('panels-top') ?? getEdgeStripGeometry('panels')
+			: null
+	);
+	const hostedHeight = $derived(hostedStrip?.height);
+	const isTopHosted = $derived(hostedStrip?.edge === 'top');
+	const effectiveIconSize = $derived(
+		hostedHeight ? Math.min(cfg.iconSize, Math.max(20, Math.round(hostedHeight * 0.6))) : cfg.iconSize
+	);
 	const isTabletMode = $derived(Boolean(a11yStore.current.largeTargets));
 	const revealTransitionType = $derived(getEdgeRevealTransition(cfg.position));
 
@@ -134,6 +150,78 @@
 		const focusedName = compositor?.focusedOutput?.name;
 		const chosen = (focusedName ? snaps.find((s) => s.connector === focusedName) : undefined) ?? snaps[0];
 		return [{ monitor: chosen.monitor, key: chosen.connector || chosen.edidKey || 'dock-primary', connector: chosen.connector || null }];
+	});
+
+	const primaryTarget = $derived<DockMonitorTarget>(
+		monitorTargets[0] ?? { monitor: null, key: 'default', connector: null }
+	);
+
+	$effect(() => {
+		const isHosted = Boolean(hostedStrip);
+		const topHosted = isTopHosted;
+		const h = hostedHeight ?? Math.max(40, cfg.iconSize + 12);
+		const offDock = isHosted
+			? null
+			: registerLayer('dock.shelf', {
+					label: 'App Dock',
+					description: 'Pinned & running app dock surface (standalone mode when not hosted inside a panel)',
+					icon: 'dock_to_bottom',
+					group: 'Dock',
+					ownerModuleId: 'dock',
+					relatedPage: 'workspace/dock',
+					defaults: {
+						layer: 'top',
+						anchor: [cfg.position],
+						margin: { top: 0, right: 0, bottom: 0, left: 0 },
+						exclusivity: cfg.visibility === 'always' ? Math.max(40, cfg.iconSize + 12) + cfg.margin : 'normal',
+						keymode: 'on-demand',
+						inputMode: 'full',
+						transition: 'slide',
+						durationMs: 180
+					}
+				});
+		const offPopup = registerLayer('dock.popup', {
+			label: 'Dock Popup',
+			description: 'Recents stack, Trash, and App Folder popups anchored to the dock',
+			icon: 'folder_open',
+			group: 'Dock',
+			ownerModuleId: 'dock',
+			relatedPage: 'workspace/dock',
+			defaults: {
+				layer: 'overlay',
+				anchor: topHosted ? ['top', 'left'] : ['bottom', 'left'],
+				margin: topHosted
+					? { top: h + 8, right: 0, bottom: 0, left: 24 }
+					: { top: 0, right: 0, bottom: 76, left: 24 },
+				exclusivity: topHosted && hostedStrip?.reserveSpace ? 'normal' : 'ignore',
+				keymode: 'on-demand',
+				inputMode: 'full',
+				transition: 'slide',
+				durationMs: 180
+			}
+		});
+		return () => {
+			offDock?.();
+			offPopup();
+		};
+	});
+
+	$effect(() => {
+		if (cfg.position !== 'bottom') return;
+		const offSlot = untrack(() => registerSlot('panel-item', dockHost, { id: 'dock', order: 0 }));
+		return () => offSlot();
+	});
+
+	$effect(() => {
+		if (cfg.position !== 'bottom') return;
+		const scope = isTopHosted ? 'panels-top' : 'panels';
+		const offInput = untrack(() =>
+			registerInputRegionProvider(scope, () => {
+				const shelf = shelfWidgets.get(primaryTarget.key);
+				return shelf ? [shelf] : [];
+			})
+		);
+		return () => offInput();
 	});
 
 	const connectorByMonKey = $derived(new Map(monitorTargets.map((t) => [t.key, t.connector])));
@@ -457,9 +545,20 @@
 			})
 		);
 
+	let dockWinCleanups = new Map<string, () => void>();
+	function bindDockWindow(monKey: string, w: any | null): void {
+		dockWinCleanups.get(monKey)?.();
+		dockWinCleanups.delete(monKey);
+		if (!w) return;
+		const ret = attachDockWindow(monKey)({ widget: w } as any);
+		if (typeof ret === 'function') dockWinCleanups.set(monKey, ret);
+	}
+
 	function getMagneticWave(monKey: string): MagneticDockWave {
 		const wave = magneticWaves.ensure(monKey);
 		wave.setPosition(cfg.position);
+		wave.setLiftInverted(isTopHosted);
+		wave.setMaxExtraScale(cfg.magnification);
 		return wave;
 	}
 
@@ -945,9 +1044,17 @@
 		emitRecentsOrigin = false
 	): PopupAnchorSpec {
 		const EDGE_PAD = 12;
-		const crossOffset = Math.max(76, cfg.margin + cfg.iconSize + 38);
+		const useNormalTopExclusivity = Boolean(isTopHosted && hostedStrip?.reserveSpace);
+		const exclusivity: 'ignore' | 'normal' = useNormalTopExclusivity ? 'normal' : 'ignore';
+		const crossOffset = hostedStrip
+			? isTopHosted
+				? useNormalTopExclusivity
+					? 8
+					: hostedStrip.marginTop + (hostedStrip.height ?? Math.max(40, cfg.iconSize + 12)) + 10
+				: hostedStrip.marginBottom + (hostedStrip.height ?? Math.max(40, cfg.iconSize + 12)) + 10
+			: Math.max(76, cfg.margin + cfg.iconSize + 38);
 		const btn = explicitBtn ?? itemButtonWidgets.get(`${monKey}\0${buttonKey}`);
-		const win = windowWidgets.get(monKey);
+		const win = windowWidgets.get(monKey) ?? btn?.get_root?.() ?? null;
 		const meta = getMonitorOutputMeta(monKey);
 		if (btn && win && meta.width > 0 && meta.height > 0 && typeof win.get_width === 'function') {
 			try {
@@ -955,24 +1062,37 @@
 				const winWidth = Number(win.get_width() ?? 0);
 				const winHeight = Number(win.get_height?.() ?? 0);
 				if (bounds && winWidth > 0 && winHeight > 0 && bounds.width >= 8 && bounds.height >= 8) {
-					const rect = computeOriginRectFromBounds({ bounds, winWidth, winHeight, outputWidth: meta.width, outputHeight: meta.height, position: cfg.position });
+					const rawRect = computeOriginRectFromBounds({ bounds, winWidth, winHeight, outputWidth: meta.width, outputHeight: meta.height, position: cfg.position });
+					const rect = hostedStrip
+						? {
+								...rawRect,
+								x: hostedStrip.marginLeft + bounds.x,
+								y: isTopHosted
+									? hostedStrip.marginTop + bounds.y
+									: meta.height - winHeight - hostedStrip.marginBottom + bounds.y
+							}
+						: rawRect;
 					if (emitRecentsOrigin) ctx?.emit('dock:recents-origin', { output: meta.connector, rect });
 					if (cfg.position === 'left' || cfg.position === 'right') {
 						const marginTop = Math.round(Math.max(EDGE_PAD, Math.min(meta.height - popupH - EDGE_PAD, rect.y + rect.height / 2 - popupH / 2)));
 						return cfg.position === 'left'
-							? { anchor: 'top left', marginLeft: crossOffset, marginRight: 0, marginTop, marginBottom: 0 }
-							: { anchor: 'top right', marginLeft: 0, marginRight: crossOffset, marginTop, marginBottom: 0 };
+							? { anchor: 'top left', marginLeft: crossOffset, marginRight: 0, marginTop, marginBottom: 0, exclusivity }
+							: { anchor: 'top right', marginLeft: 0, marginRight: crossOffset, marginTop, marginBottom: 0, exclusivity };
 					}
 					const marginLeft = Math.round(Math.max(EDGE_PAD, Math.min(meta.width - popupW - EDGE_PAD, rect.x + rect.width / 2 - popupW / 2)));
-					return { anchor: 'bottom left', marginLeft, marginRight: 0, marginTop: 0, marginBottom: crossOffset };
+					if (isTopHosted) {
+						return { anchor: 'top left', marginLeft, marginRight: 0, marginTop: crossOffset, marginBottom: 0, exclusivity };
+					}
+					return { anchor: 'bottom left', marginLeft, marginRight: 0, marginTop: 0, marginBottom: crossOffset, exclusivity };
 				}
 			} catch (err) {
 				console.warn('[popup-anchor] compute failed:', err);
 			}
 		}
-		if (cfg.position === 'left') return { anchor: 'left bottom', marginLeft: crossOffset, marginRight: 0, marginTop: 0, marginBottom: 24 };
-		if (cfg.position === 'right') return { anchor: 'right bottom', marginLeft: 0, marginRight: crossOffset, marginTop: 0, marginBottom: 24 };
-		return { anchor: 'bottom left', marginLeft: 24, marginRight: 0, marginTop: 0, marginBottom: crossOffset };
+		if (cfg.position === 'left') return { anchor: 'left bottom', marginLeft: crossOffset, marginRight: 0, marginTop: 0, marginBottom: 24, exclusivity };
+		if (cfg.position === 'right') return { anchor: 'right bottom', marginLeft: 0, marginRight: crossOffset, marginTop: 0, marginBottom: 24, exclusivity };
+		if (isTopHosted) return { anchor: 'top left', marginLeft: 24, marginRight: 0, marginTop: crossOffset, marginBottom: 0, exclusivity };
+		return { anchor: 'bottom left', marginLeft: 24, marginRight: 0, marginTop: 0, marginBottom: crossOffset, exclusivity };
 	}
 
 	const computeStackWindowAnchor = (monKey: string, stackId: string, explicitBtn?: any): PopupAnchorSpec =>
@@ -1127,7 +1247,16 @@
 				const winHeight = Number(win.get_height?.() ?? 0);
 				const bounds = measureBounds(btn, win);
 				if (bounds && winWidth > 0 && winHeight > 0 && bounds.width >= 8 && bounds.height >= 8) {
-					const rect = computeOriginRectFromBounds({ bounds, winWidth, winHeight, outputWidth: meta.width, outputHeight: meta.height, position: cfg.position });
+					const rawRect = computeOriginRectFromBounds({ bounds, winWidth, winHeight, outputWidth: meta.width, outputHeight: meta.height, position: cfg.position });
+					const rect = hostedStrip
+						? {
+								...rawRect,
+								x: hostedStrip.marginLeft + bounds.x,
+								y: isTopHosted
+									? hostedStrip.marginTop + bounds.y
+									: meta.height - winHeight - hostedStrip.marginBottom + bounds.y
+							}
+						: rawRect;
 					cachedOriginRects.set(cacheKey, rect);
 					return rect;
 				}
@@ -1684,7 +1813,7 @@
 			{@const { width: previewW, height: previewH } = computePreviewDimensions(visibleWindows.length)}
 			<popover
 				type="context"
-				class="shell-popover dock-preview-popover blur-r-card"
+				class="shell-popover dock-preview-popover blur-r-popover"
 				autohide={false}
 				has-arrow={false}
 				position={cfg.position === 'left' ? 'right' : cfg.position === 'right' ? 'left' : 'top'}
@@ -1753,7 +1882,7 @@
 		{/if}
 
 		<button
-			class="dock-item"
+			class="dock-item shell-dock-item"
 			class:focused={entry.focused}
 			class:running={entry.runningCount > 0}
 			class:urgent={entry.urgent}
@@ -1775,147 +1904,103 @@
 			{@attach attachItemMenu(monKey, entry.key)}
 			{@attach getDockDnd(monKey).attachItem(entry.key)}
 		>
-			<box class="dock-item-inner" orientation={isVertical ? 'horizontal' : 'vertical'} spacing={2} halign="center" valign="center">
-				{#if cfg.position === 'right'}{@render dockDotSlot(entry.runningCount > 0, entry.focused, true)}{/if}
+			<overlay hexpand vexpand>
+				<box type="child" class="dock-item-inner" orientation={isVertical ? 'horizontal' : 'vertical'} spacing={2} halign="center" valign="center">
+					{#if cfg.position === 'right'}{@render dockDotSlot(entry.runningCount > 0, entry.focused, true)}{/if}
 
-				<overlay class="dock-icon-slot" overflow="visible" width-request={cfg.iconSize} height-request={cfg.iconSize} can-target={false} halign="center" valign="center">
-					<box width-request={cfg.iconSize} height-request={cfg.iconSize} can-target={false} />
-					<fixed type="overlay" class="dock-icon-fixed" overflow="visible" can-target={false} halign="fill" valign="fill">
-						<box class="dock-icon-visual" can-target={false} halign="center" valign="center" {@attach attachMagneticVisual(monKey, entry.key)}>
-							<overlay class="dock-icon-badge-layer" overflow="visible" width-request={cfg.iconSize} height-request={cfg.iconSize} can-target={false}>
-								{#if entry.gicon}
-									<image class="dock-icon-img" gicon={entry.gicon} pixel-size={cfg.iconSize} />
-								{:else if isGlobeIcon(entry)}
-									<box class="dock-fallback-globe" width-request={cfg.iconSize} height-request={cfg.iconSize} halign="center" valign="center">
-										<MatIcon name="public" size={Math.round(cfg.iconSize * 0.64)} center />
-									</box>
-								{:else if entry.iconName && (entry.iconName.startsWith('/') || entry.iconName.startsWith('file://'))}
-									<CoverImage
-										file={entry.iconName.startsWith('file://') ? entry.iconName.slice(7) : entry.iconName}
-										width={cfg.iconSize}
-										height={cfg.iconSize}
-										radius={Math.round(cfg.iconSize * 0.22)}
-									/>
-								{:else if entry.iconName}
-									<image class="dock-icon-img" icon-name={entry.iconName} pixel-size={cfg.iconSize} />
-								{:else}
-									<MatIcon name="apps" size={Math.round(cfg.iconSize * 0.65)} />
-								{/if}
+					<overlay class="dock-icon-slot" overflow="visible" width-request={effectiveIconSize} height-request={effectiveIconSize} can-target={false} halign="center" valign="center">
+						<box width-request={effectiveIconSize} height-request={effectiveIconSize} can-target={false} />
+						<fixed type="overlay" class="dock-icon-fixed" overflow="visible" can-target={false} halign="fill" valign="fill">
+							<box class="dock-icon-visual" can-target={false} halign="center" valign="center" {@attach attachMagneticVisual(monKey, entry.key)}>
+								<overlay class="dock-icon-badge-layer" overflow="visible" width-request={effectiveIconSize} height-request={effectiveIconSize} can-target={false}>
+									{#if entry.gicon}
+										<image class="dock-icon-img" gicon={entry.gicon} pixel-size={effectiveIconSize} />
+									{:else if isGlobeIcon(entry)}
+										<box class="dock-fallback-globe" width-request={effectiveIconSize} height-request={effectiveIconSize} halign="center" valign="center">
+											<MatIcon name="public" size={Math.round(effectiveIconSize * 0.64)} center />
+										</box>
+									{:else if entry.iconName && (entry.iconName.startsWith('/') || entry.iconName.startsWith('file://'))}
+										<CoverImage
+											file={entry.iconName.startsWith('file://') ? entry.iconName.slice(7) : entry.iconName}
+											width={effectiveIconSize}
+											height={effectiveIconSize}
+											radius={Math.round(effectiveIconSize * 0.22)}
+										/>
+									{:else if entry.iconName}
+										<image class="dock-icon-img" icon-name={entry.iconName} pixel-size={effectiveIconSize} />
+									{:else}
+										<MatIcon name="apps" size={Math.round(effectiveIconSize * 0.65)} />
+									{/if}
 
-								{#if entry.badgeCount > 0}
-									<label type="overlay" class="shell-badge dock-count-badge shell-num" halign="end" valign="start" can-target={false}>
-										{entry.badgeCount > 99 ? '99+' : String(entry.badgeCount)}
-									</label>
-								{:else if entry.urgent}
-									<box type="overlay" class="shell-badge dock-urgent-badge" halign="end" valign="start" can-target={false} />
-								{/if}
+									{#if entry.badgeCount > 0}
+										<label type="overlay" class="shell-badge dock-count-badge shell-num" halign="end" valign="start" can-target={false}>
+											{entry.badgeCount > 99 ? '99+' : String(entry.badgeCount)}
+										</label>
+									{:else if entry.urgent}
+										<box type="overlay" class="shell-badge dock-urgent-badge" halign="end" valign="start" can-target={false} />
+									{/if}
 
-								{#if entryAudio}
-									<box
-										type="overlay"
-										class={['dock-audio-badge', { muted: entryAudio.muted }]}
-										halign={entry.badgeCount > 0 || entry.urgent ? 'start' : 'end'}
-										valign="start"
-										can-target={false}
-									>
-										<MatIcon name={entryAudio.muted ? 'volume_off' : 'volume_up'} size={9} center />
-									</box>
-								{/if}
+									{#if entryAudio}
+										<box
+											type="overlay"
+											class={['dock-audio-badge', { muted: entryAudio.muted }]}
+											halign={entry.badgeCount > 0 || entry.urgent ? 'start' : 'end'}
+											valign="start"
+											can-target={false}
+										>
+											<MatIcon name={entryAudio.muted ? 'volume_off' : 'volume_up'} size={9} center />
+										</box>
+									{/if}
 
-								{#if entry.progress !== null}
-									<progressbar type="overlay" class="dock-progress-bar" fraction={entry.progress} halign="fill" valign="end" can-target={false} />
-								{/if}
-							</overlay>
-						</box>
-					</fixed>
-				</overlay>
+									{#if entry.progress !== null}
+										<progressbar type="overlay" class="dock-progress-bar" fraction={entry.progress} halign="fill" valign="end" can-target={false} />
+									{/if}
+								</overlay>
+							</box>
+						</fixed>
+					</overlay>
 
-				{#if cfg.position === 'bottom'}{@render dockDotSlot(entry.runningCount > 0, entry.focused, false)}
-				{:else if cfg.position === 'left'}{@render dockDotSlot(entry.runningCount > 0, entry.focused, true)}{/if}
-			</box>
+					{#if cfg.position === 'left'}{@render dockDotSlot(entry.runningCount > 0, entry.focused, true)}{/if}
+				</box>
+				{#if cfg.position === 'bottom' && entry.runningCount > 0}
+					<box type="overlay" class="dock-dots horizontal" halign="center" valign="end" margin-bottom={1} can-target={false}>
+						<box class="shell-indicator-dot dock-dot" class:focused={entry.focused} />
+					</box>
+				{/if}
+			</overlay>
 		</button>
 	</box>
 {/snippet}
 
-{#each monitorTargets as target (target.key)}
-	{@const wantShow = edgeReveal.shouldShow(target.key, target.connector)}
-	{@const isMounted = Boolean(edgeReveal.mountedByMonitor[target.key])}
+{#snippet dockBody(target: DockMonitorTarget)}
 	{@const isRevealerOpen = Boolean(edgeReveal.revealerOpenByMonitor[target.key])}
 	{@const pinnedCount = dockStore.pinnedSlots.length}
 	{@const showSep = cfg.showSeparator && pinnedCount > 0 && dockStore.runningOnlyEntries.length > 0}
 	{@const viewportCrossSize = cfg.iconSize + 114 + cfg.margin}
 	{@const floatingLabelText = getFloatingLabelInfo(target.key)?.text ?? null}
-	{@const dockNeedsOverlay =
-		isOutputFullscreen(compositor, target.connector) &&
-		(dockStore.forceReveal ||
-			Boolean(menuOpenByMonitor[target.key]) ||
-			Boolean(stackOpenByMonitor[target.key]) ||
-			Boolean(openFolderByMonitor[target.key]))}
-
-	{#if dockStore.visible && cfg.visibility !== 'always' && !wantShow && !isRevealerOpen}
-		<window
-			class="dock-edge-hotspot no-blur"
-			class:tablet-mode={isTabletMode}
-			namespace="sauce-dock-hotspot"
-			layer="top"
-			anchor={cfg.position}
-			exclusivity="normal"
-			keymode="none"
-			decorated={false}
-			monitor={target.monitor}
-		>
-			<box
-				class="dock-edge-hotspot-zone"
-				width-request={isVertical ? (isTabletMode ? 12 : 6) : (isTabletMode ? 240 : 200)}
-				height-request={isVertical ? (isTabletMode ? 240 : 200) : (isTabletMode ? 12 : 6)}
-				onpointerenter={() => edgeReveal.handleHotspotEnter(target.key, false)}
-				onpointermove={() => edgeReveal.handleHotspotEnter(target.key, false)}
-				onpointerleave={() => edgeReveal.cancelHotspotDwell(target.key)}
-				{@attach attachHotspotDrop(target.key)}
-				{@attach edgeReveal.attachHotspotSwipe(target.key)}
-			/>
-		</window>
-	{/if}
-
-	{#if isMounted && (dockStore.entries.length > 0 || dockStore.pinnedSlots.length > 0)}
-		<window
-			class="shell-dock-window dock-pos-{cfg.position}"
-			class:tablet-mode={isTabletMode}
-			class:vertical={isVertical}
-			namespace="shell-dock"
-			layer={dockNeedsOverlay ? 'overlay' : 'top'}
-			anchor={cfg.position}
-			exclusive-edge={cfg.position}
-			exclusivity={cfg.visibility === 'always' ? Math.max(40, cfg.iconSize + 12) + cfg.margin : 'normal'}
-			keymode="on-demand"
-			layer-margin-top={0}
-			layer-margin-bottom={0}
-			layer-margin-left={0}
-			layer-margin-right={0}
-			monitor={target.monitor}
-			decorated={false}
-			onpointermove={(e) => handleWindowPointerMove(target.key, e.offsetX, e.offsetY)}
-			onpointerleave={() => { if (draggingKeyByMonitor[target.key] && !dragOffByMonitor[target.key]) dragOffByMonitor = { ...dragOffByMonitor, [target.key]: true }; }}
-			onkeydown={(e) => handleWindowKeyDown(target.key, e)}
-			{@attach attachDockWindow(target.key)}
-		>
 			<box
 				class="dock-viewport"
-				height-request={isVertical ? undefined : viewportCrossSize}
+				overflow="visible"
+				height-request={isVertical ? undefined : hostedStrip ? hostedHeight : viewportCrossSize}
 				width-request={isVertical ? viewportCrossSize : undefined}
 				halign={cfg.position === 'left' ? 'start' : cfg.position === 'right' ? 'end' : 'center'}
-				valign={cfg.position === 'bottom' ? 'end' : 'center'}
+				valign={isVertical || hostedStrip ? 'center' : 'end'}
+				onpointermove={cfg.position === 'bottom' ? (e) => handleWindowPointerMove(target.key, e.offsetX, e.offsetY) : undefined}
+				onpointerleave={cfg.position === 'bottom' ? () => { if (draggingKeyByMonitor[target.key] && !dragOffByMonitor[target.key]) dragOffByMonitor = { ...dragOffByMonitor, [target.key]: true }; } : undefined}
+				onkeydown={cfg.position === 'bottom' ? (e) => handleWindowKeyDown(target.key, e) : undefined}
 			>
 				<revealer
 					class="dock-revealer"
+					overflow="visible"
 					transition-type={revealTransitionType}
 					transition-duration={scaleDuration(isRevealerOpen ? 200 : 170)}
 					reveal-child={isRevealerOpen}
 					halign={cfg.position === 'left' ? 'start' : cfg.position === 'right' ? 'end' : 'center'}
-					valign={cfg.position === 'bottom' ? 'end' : 'center'}
+					valign={isVertical || hostedStrip ? 'center' : 'end'}
 				>
 					<overlay class="dock-stage-overlay" overflow="visible" halign="center" valign="center">
 						<box
+							overflow="visible"
 							onpointerenter={(e) => handleDockPointerEnter(target.key, e.offsetX, e.offsetY)}
 							onpointermove={(e) => handleDockPointerMove(target.key, e.offsetX, e.offsetY)}
 							onpointerleave={() => handleDockPointerLeave(target.key)}
@@ -1923,15 +2008,17 @@
 							onblur={() => edgeReveal.handleFocusLeave(target.key, true)}
 							{@attach attachDockPresence(target.key)}
 							{@attach attachStageDrop(target.key)}
-							class="dock-stage dock-pos-{cfg.position}"
+							class="dock-stage shell-surface-compositor dock-pos-{cfg.position}"
 							halign="center"
 							valign="center"
 						>
 							<box
+								overflow="visible"
 								{@attach attachRoving(target.key, isVertical)}
 								{@attach attachDockShelf(target.key)}
-								class="shell-surface-chrome shell-dock-surface blur-target blur-r-18 dock-pos-{cfg.position}"
-								margin-bottom={cfg.position === 'bottom' ? cfg.margin : 0}
+								class="shell-surface-chrome shell-dock-surface blur-target {isVertical ? 'blur-r-card' : 'blur-r-pill'} dock-pos-{cfg.position}"
+								height-request={isVertical ? undefined : hostedHeight}
+								margin-bottom={cfg.position === 'bottom' && !hostedStrip ? cfg.margin : 0}
 								margin-left={cfg.position === 'left' ? cfg.margin : 0}
 								margin-right={cfg.position === 'right' ? cfg.margin : 0}
 								class:vertical={isVertical}
@@ -1956,7 +2043,7 @@
 													<DockAppFolderItem
 														folder={slot}
 														monKey={target.key}
-														iconSize={cfg.iconSize}
+														iconSize={effectiveIconSize}
 														position={cfg.position}
 														isOpen={openFolderByMonitor[target.key] === slot.id}
 														isDropTarget={dropFolderKey === slot.key}
@@ -2015,7 +2102,7 @@
 									<DockFolderStack
 										monKey={target.key}
 										folderPaths={cfg.folderStacks}
-										iconSize={cfg.iconSize}
+										iconSize={effectiveIconSize}
 										position={cfg.position}
 										isOpen={stackOpenByMonitor[target.key] === recentsId}
 										badgeMode={cfg.recentsBadgeMode}
@@ -2053,7 +2140,7 @@
 										}}
 									/>
 									<button
-										class="dock-item dock-trash-btn"
+										class="dock-item dock-trash-btn shell-dock-item"
 										class:active={stackOpenByMonitor[target.key] === '__trash__'}
 										hexpand
 										vexpand
@@ -2072,18 +2159,17 @@
 										{@attach attachTrashMenu(target.key)}
 									>
 										<overlay halign="center" valign="center">
-											<box class="dock-item-inner" orientation={isVertical ? 'horizontal' : 'vertical'} spacing={3} halign="center" valign="center">
+											<box class="dock-item-inner" orientation={isVertical ? 'horizontal' : 'vertical'} spacing={2} halign="center" valign="center">
 												{#if cfg.position === 'right'}{@render dockDotSlot(false, false, true)}{/if}
-												<overlay class="dock-icon-slot" overflow="visible" width-request={cfg.iconSize} height-request={cfg.iconSize} can-target={false} halign="center" valign="center">
-													<box width-request={cfg.iconSize} height-request={cfg.iconSize} can-target={false} />
+												<overlay class="dock-icon-slot" overflow="visible" width-request={effectiveIconSize} height-request={effectiveIconSize} can-target={false} halign="center" valign="center">
+													<box width-request={effectiveIconSize} height-request={effectiveIconSize} can-target={false} />
 													<fixed type="overlay" class="dock-icon-fixed" overflow="visible" can-target={false} halign="fill" valign="fill">
 														<box class="dock-icon-visual" can-target={false} halign="center" valign="center" {@attach attachMagneticVisual(target.key, '__trash__')}>
-															<image class="dock-icon-img" icon-name={trashCount > 0 ? 'user-trash-full' : 'user-trash'} pixel-size={cfg.iconSize} />
+															<image class="dock-icon-img" icon-name={trashCount > 0 ? 'user-trash-full' : 'user-trash'} pixel-size={effectiveIconSize} />
 														</box>
 													</fixed>
 												</overlay>
-												{#if cfg.position === 'bottom'}{@render dockDotSlot(false, false, false)}
-												{:else if cfg.position === 'left'}{@render dockDotSlot(false, false, true)}{/if}
+												{#if cfg.position === 'left'}{@render dockDotSlot(false, false, true)}{/if}
 											</box>
 										</overlay>
 									</button>
@@ -2100,7 +2186,79 @@
 					</overlay>
 				</revealer>
 			</box>
+{/snippet}
+
+{#snippet dockHost()}
+	{#if Boolean(edgeReveal.mountedByMonitor[primaryTarget.key]) && (dockStore.entries.length > 0 || dockStore.pinnedSlots.length > 0)}
+		{@render dockBody(primaryTarget)}
+	{/if}
+{/snippet}
+
+{#each monitorTargets as target (target.key)}
+	{@const wantShow = edgeReveal.shouldShow(target.key, target.connector)}
+	{@const isMounted = Boolean(edgeReveal.mountedByMonitor[target.key])}
+	{@const isRevealerOpen = Boolean(edgeReveal.revealerOpenByMonitor[target.key])}
+	{@const pinnedCount = dockStore.pinnedSlots.length}
+	{@const showSep = cfg.showSeparator && pinnedCount > 0 && dockStore.runningOnlyEntries.length > 0}
+	{@const viewportCrossSize = cfg.iconSize + 114 + cfg.margin}
+	{@const floatingLabelText = getFloatingLabelInfo(target.key)?.text ?? null}
+	{@const dockNeedsOverlay =
+		isOutputFullscreen(compositor, target.connector) &&
+		(dockStore.forceReveal ||
+			Boolean(menuOpenByMonitor[target.key]) ||
+			Boolean(stackOpenByMonitor[target.key]) ||
+			Boolean(openFolderByMonitor[target.key]))}
+
+	{#if dockStore.visible && cfg.visibility !== 'always' && !wantShow && !isRevealerOpen}
+		<window
+			class="dock-edge-hotspot no-blur"
+			class:tablet-mode={isTabletMode}
+			namespace="sauce-dock-hotspot"
+			layer="top"
+			anchor={cfg.position}
+			exclusivity="normal"
+			keymode="none"
+			decorated={false}
+			monitor={target.monitor}
+		>
+			<box
+				class="dock-edge-hotspot-zone"
+				width-request={isVertical ? (isTabletMode ? 12 : 6) : (isTabletMode ? 240 : 200)}
+				height-request={isVertical ? (isTabletMode ? 240 : 200) : (isTabletMode ? 12 : 6)}
+				onpointerenter={() => edgeReveal.handleHotspotEnter(target.key, false)}
+				onpointermove={() => edgeReveal.handleHotspotEnter(target.key, false)}
+				onpointerleave={() => edgeReveal.cancelHotspotDwell(target.key)}
+				{@attach attachHotspotDrop(target.key)}
+				{@attach edgeReveal.attachHotspotSwipe(target.key)}
+			/>
 		</window>
+	{/if}
+
+	{#if isMounted && (dockStore.entries.length > 0 || dockStore.pinnedSlots.length > 0)}
+		{#if cfg.position !== 'bottom'}
+		<LayerSurface
+			id="dock.shelf"
+			namespace="shell-dock"
+			windowClass={['shell-dock-window', `dock-pos-${cfg.position}`, { 'tablet-mode': isTabletMode, vertical: isVertical }]}
+			layerOverride={dockNeedsOverlay ? 'overlay' : undefined}
+			exclusivityOverride={cfg.visibility === 'always' ? Math.max(40, cfg.iconSize + 12) + cfg.margin : 'normal'}
+			defaults={{
+				layer: 'top',
+				anchor: [cfg.position],
+				margin: { top: 0, right: 0, bottom: 0, left: 0 },
+				exclusivity: 'normal',
+				keymode: 'on-demand',
+				inputMode: 'full'
+			}}
+			monitor={target.monitor}
+			onpointermove={(e) => handleWindowPointerMove(target.key, e.offsetX, e.offsetY)}
+			onpointerleave={() => { if (draggingKeyByMonitor[target.key] && !dragOffByMonitor[target.key]) dragOffByMonitor = { ...dragOffByMonitor, [target.key]: true }; }}
+			onkeydown={(e) => handleWindowKeyDown(target.key, e)}
+			onWindowBind={(w) => bindDockWindow(target.key, w)}
+		>
+			{@render dockBody(target)}
+		</LayerSurface>
+		{/if}
 
 		{#if stackOpenByMonitor[target.key]}
 			{@const activeStackId = stackOpenByMonitor[target.key]!}
@@ -2112,7 +2270,8 @@
 				<DockFolderStackWindow
 					folderPaths={stackPaths}
 					iconSize={cfg.iconSize}
-					position={cfg.position}
+					position={isTopHosted ? 'top' : cfg.position}
+					exclusivity={stackAnchor?.exclusivity}
 					monitor={target.monitor}
 					anchor={stackAnchor?.anchor}
 					marginLeft={stackAnchor?.marginLeft}
@@ -2141,7 +2300,8 @@
 						folder={activeFolder}
 						allFolders={dockStore.appFolders}
 						iconSize={cfg.iconSize}
-						position={cfg.position}
+						position={isTopHosted ? 'top' : cfg.position}
+						exclusivity={folderAnchor?.exclusivity}
 						monitor={target.monitor}
 						anchor={folderAnchor?.anchor}
 						marginLeft={folderAnchor?.marginLeft}

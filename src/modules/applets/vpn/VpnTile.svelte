@@ -111,6 +111,7 @@
 <ControlTile
 	{span}
 	icon={!network ? 'vpn_key_off' : isActive ? 'vpn_lock' : 'vpn_key'}
+	tone="success"
 	iconFilled={isActive}
 	title="VPN"
 	{shortTitle}

@@ -16,6 +16,7 @@ import {
 	type ModuleContext
 } from '#host';
 import { call, packVariant, t } from '#sys/dbus';
+import { registerGlance, type Action } from '#ui';
 import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 import { ephemeralStore } from './ephemeral-store.svelte.ts';
 import { notificationsDaemonModule } from './daemon-provider.svelte.ts';
@@ -114,6 +115,14 @@ const NOTIFICATIONS_IPC_META: IpcActionMetaMap = {
 	}
 };
 
+function msUntilHourTomorrow(hour: number): number {
+	const now = new Date();
+	const target = new Date(now);
+	target.setDate(now.getDate() + 1);
+	target.setHours(hour, 0, 0, 0);
+	return Math.max(60_000, target.getTime() - now.getTime());
+}
+
 export const notificationsModule: ModuleBehavior = {
 	surfaces: {
 		overlay: () => import('./NotificationsOverlay.svelte'),
@@ -132,10 +141,10 @@ export const notificationsModule: ModuleBehavior = {
 				category: 'workspace',
 				label: 'Notifications & Focus',
 				description:
-					'Popup timeouts and stacking, privacy masking, focus / Do Not Disturb behavior, OSD & toast sources, and per-app mute rules',
+					'Popup stacking, privacy masking, focus / Do Not Disturb behavior, OSD & toast sources, and per-app mute rules. Placement, timeouts, and motion live in Settings → Layers.',
 				icon: 'notifications',
 				order: 40,
-				relatedPages: ['accessibility/vision', 'security-privacy/privacy', 'hardware/sound']
+				relatedPages: ['workspace/layers', 'accessibility/vision', 'security-privacy/privacy', 'hardware/sound']
 			}
 		],
 		groups: [
@@ -143,19 +152,9 @@ export const notificationsModule: ModuleBehavior = {
 				id: 'notifications-popups',
 				page: 'workspace/notifications',
 				title: 'Popups',
-				description: 'How notification popups appear and how long they stay. Applies instantly.',
+				description: 'Stacking limit for notification popups. Placement, auto-dismiss timeouts, and motion are configured in Settings → Layers.',
 				order: 10,
 				fields: [
-					owned.slider('timeoutMs', 5000, {
-						label: 'Popup Timeout',
-						description:
-							'How long popups stay on screen when an app does not request its own duration (critical alerts stay until dismissed)',
-						icon: 'timer',
-						min: 1500,
-						max: 15000,
-						step: 500,
-						unit: 'ms'
-					}),
 					owned.slider('maxPopups', 3, {
 						label: 'Maximum Popups',
 						description: 'Maximum number of notification popup groups shown on screen at once',
@@ -164,16 +163,6 @@ export const notificationsModule: ModuleBehavior = {
 						max: 8,
 						step: 1,
 						keywords: ['stack']
-					}),
-					owned.slider('osdTimeoutMs', 1900, {
-						label: 'Toast & OSD Duration',
-						description: 'How long volume / brightness meters, toasts, and preview cards stay visible',
-						icon: 'hourglass_top',
-						min: 800,
-						max: 8000,
-						step: 100,
-						unit: 'ms',
-						keywords: ['on-screen display']
 					})
 				]
 			},
@@ -251,6 +240,42 @@ export const notificationsModule: ModuleBehavior = {
 		const stopDaemon = await notificationsDaemonModule.start?.(ctx);
 		const unbind = notifStore.bindContext(ctx);
 		const unbindEphemeral = ephemeralStore.bindContext(ctx);
+		const getNotifications = () => ctx.useOptional<NotificationsContract>('notifications');
+		ctx.scope.add(
+			registerGlance('notifications', {
+				glance: () => {
+					const n = getNotifications();
+					if (!n) return null;
+					const unread = Math.max(0, Number(n.unreadCount ?? 0));
+					return {
+						icon: n.dnd ? 'notifications_off' : unread > 0 ? 'notifications_active' : 'notifications',
+						badge: !n.dnd && unread > 0 ? (unread > 9 ? '9+' : unread) : undefined,
+						active: n.dnd,
+						tone: n.dnd ? 'danger' : undefined,
+						tooltip: n.dnd
+							? 'Do Not Disturb · Middle-click to turn off'
+							: unread > 0
+								? `${unread} unread notifications · Middle-click for Do Not Disturb`
+								: 'Notifications · Middle-click for Do Not Disturb',
+						secondary: () => void n.setDnd(!n.dnd)
+					};
+				},
+				actions: () => {
+					const n = getNotifications();
+					if (!n) return [];
+					const group = 'Do Not Disturb';
+					const list: Action[] = [
+						{ id: 'dnd-off', group, label: 'Off', icon: 'notifications_active', active: !n.dnd, run: () => void n.setDnd(false) },
+						{ id: 'dnd-15m', group, label: 'For 15 minutes', icon: 'timer', run: () => void n.setDnd(true, 15 * 60_000) },
+						{ id: 'dnd-1h', group, label: 'For 1 hour', icon: 'schedule', run: () => void n.setDnd(true, 60 * 60_000) },
+						{ id: 'dnd-tomorrow', group, label: 'Until tomorrow, 8:00', icon: 'bedtime', run: () => void n.setDnd(true, msUntilHourTomorrow(8)) },
+						{ id: 'dnd-on', group, label: 'Until turned off', icon: 'do_not_disturb_on', active: n.dnd && !n.dndUntilMs, run: () => void n.setDnd(true) },
+						{ id: 'clear', label: 'Clear all', icon: 'delete_sweep', tone: 'danger', disabled: n.items.length === 0, run: () => void n.clearAll() }
+					];
+					return list;
+				}
+			})
+		);
 		ctx.scope.add(() => {
 			if (typeof stopDaemon === 'function') void stopDaemon();
 		});

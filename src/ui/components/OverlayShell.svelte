@@ -19,6 +19,8 @@
 		createModalTransition,
 		type ModalSpringOptions
 	} from '../lib/modal-transition.ts';
+	import { resolveLayer, resolveLayerTransitionOptions } from '../lib/layers.svelte.ts';
+	import LayerSurface from './LayerSurface.svelte';
 
 	export interface OverlayShellSlotState {
 		readonly entered: boolean;
@@ -96,6 +98,10 @@
 
 	const a11yStore = getA11yStore();
 	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
+	const layerSpec = $derived(resolveLayer(`modal.${namespace}`, { durationMs: enterDurationMs }));
+	const resolvedMotion = $derived(
+		resolveLayerTransitionOptions(layerSpec, enterDurationMs, exitDurationMs, spring)
+	);
 
 	let mounted = $state(false);
 	let entered = $state(false);
@@ -111,9 +117,9 @@
 			getClosing: () => exiting
 		},
 		{
-			get enterDurationMs() { return enterDurationMs; },
-			get exitDurationMs() { return exitDurationMs; },
-			get spring() { return spring; },
+			get enterDurationMs() { return resolvedMotion.enterDurationMs; },
+			get exitDurationMs() { return resolvedMotion.exitDurationMs; },
+			get spring() { return resolvedMotion.spring as boolean | ModalSpringOptions; },
 			onEntered: () => onEntered?.(),
 			onHidden: () => onHidden?.()
 		}
@@ -179,23 +185,48 @@
 			onDialogBind?.(null);
 		};
 	});
+	let winCleanups: Array<() => void> = [];
+	function handleWindowBind(w: any | null): void {
+		for (const fn of winCleanups) fn();
+		winCleanups = [];
+		if (!w) {
+			onWindowBind?.(null);
+			return;
+		}
+		for (const attach of [attachWindow, attachEscape]) {
+			const ret = attach({ widget: w } as any);
+			if (typeof ret === 'function') winCleanups.push(ret);
+		}
+	}
 </script>
 
 {#if mounted}
-	<window
-		{@attach attachWindow}
-		{@attach attachEscape}
-		class={[windowClass, { 'tablet-mode': isTablet }]}
+	<LayerSurface
+		id={`modal.${namespace}`}
 		{namespace}
-		layer="overlay"
-		anchor="top bottom left right"
-		exclusivity="ignore"
-		keymode={open && !exiting ? 'exclusive' : 'none'}
+		windowClass={[windowClass, { 'tablet-mode': isTablet }]}
+		keymodeOverride={open && !exiting ? 'exclusive' : 'none'}
+		defaults={{
+			layer: 'overlay',
+			anchor: ['top', 'bottom', 'left', 'right'],
+			margin: { top: 0, right: 0, bottom: 0, left: 0 },
+			exclusivity: 'ignore',
+			keymode: 'exclusive',
+			inputMode: 'full',
+			transition: 'auto',
+			durationMs: enterDurationMs
+		}}
+		meta={{
+			label: ariaLabel || namespace,
+			description: `Modal overlay (${namespace})`,
+			icon: 'select_window',
+			group: 'Modals'
+		}}
 		{monitor}
-		visible={true}
 		decorated={false}
+		onWindowBind={handleWindowBind}
 		{onkeydowncapture}
-		{onkeyupcapture}
+		onkeyupcapture={onkeyupcapture}
 	>
 		<overlay hexpand vexpand>
 			{#if dismissOnBackdrop}
@@ -231,5 +262,5 @@
 				</box>
 			</fixed>
 		</overlay>
-	</window>
+	</LayerSurface>
 {/if}

@@ -59,15 +59,15 @@ export const dockStyles: readonly StyleRule[] = [
 	{
 		selector: '.shell-dock-surface',
 		style: {
-			padding: '2px 8px 1px 8px',
-			radius: 'var(--shell-radius-card)',
+			padding: '0 10px',
+			radius: 'var(--shell-radius-chip)',
 			bg: 'var(--shell-glass-bar)',
 			bgImage: 'var(--shell-glass-sheen)',
 			border: '1px solid var(--shell-glass-border, var(--shell-border))',
 			shadow: 'var(--shell-shadow-bar)'
 		}
 	},
-	{ selector: '.shell-dock-surface.vertical', style: { padding: '10px 4px 10px 3px' } },
+	{ selector: '.shell-dock-surface.vertical', style: { padding: '10px 4px 10px 3px', radius: 'var(--shell-radius-card)' } },
 	{
 		selector: 'button.dock-item',
 		style: {
@@ -165,15 +165,15 @@ export const dockStyles: readonly StyleRule[] = [
 		style: {
 			minWidth: 14,
 			minHeight: 14,
-			padding: '0 3px',
+			padding: 0,
 			marginTop: -1,
 			marginRight: -1,
-			radius: 'var(--shell-radius-chip)',
-			bg: 'var(--shell-surface-solid)',
-			fg: 'var(--shell-fg)',
-			border: '1px solid var(--shell-border-strong)',
+			radius: '50%',
+			bg: 'var(--shell-accent)',
+			fg: '#ffffff',
+			border: 'none',
 			shadow: '0 1px 3px rgba(0, 0, 0, 0.35)',
-			fontSize: 9,
+			fontSize: 8,
 			fontWeight: 700,
 			lineHeight: 1,
 			transition:
@@ -184,7 +184,7 @@ export const dockStyles: readonly StyleRule[] = [
 	{ selector: '.dock-audio-badge.muted', style: { fg: 'var(--shell-fg-muted)', opacity: 0.85 } },
 	{
 		selector: '.dock-stack-count-badge.dock-recents-unseen',
-		style: { bg: 'var(--shell-surface-solid)', fg: 'var(--shell-fg)', borderColor: 'var(--shell-accent)' }
+		style: { bg: 'var(--shell-accent)', fg: '#ffffff', borderColor: 'transparent' }
 	},
 	{
 		selector: 'button.dock-stack-btn.dock-recents-bounce .dock-stack-visual',
@@ -193,13 +193,13 @@ export const dockStyles: readonly StyleRule[] = [
 	{
 		selector: '.dock-recents-dl-badge',
 		style: {
-			minWidth: 15,
-			minHeight: 15,
+			minWidth: 14,
+			minHeight: 14,
 			marginTop: -1,
 			marginRight: -1,
-			radius: 'var(--shell-radius-chip)',
-			bg: 'var(--shell-surface-solid)',
-			border: '1px solid var(--shell-accent)'
+			radius: '50%',
+			bg: 'var(--shell-accent)',
+			border: 'none'
 		}
 	},
 	{
@@ -419,7 +419,7 @@ export const dockStyles: readonly StyleRule[] = [
 		selector: 'button.dock-preview-btn',
 		style: {
 			padding: 0,
-			radius: 'var(--shell-radius-pill)',
+			radius: 'var(--shell-radius-inner)',
 			bg: 'transparent',
 			bgImage: 'none',
 			border: '1.5px solid transparent',

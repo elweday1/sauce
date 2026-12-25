@@ -100,7 +100,7 @@
 			{/if}
 
 			<overlay
-				class="tile media-tile-2d"
+				class="tile media-tile-2d tile-tall"
 				class:has-art={hasArt}
 				overflow="hidden"
 				vexpand
@@ -197,7 +197,7 @@
 							<MatIcon name="skip_previous" size={isCompactSquare ? 14 : 16} center />
 						</button>
 						<button
-							class="media-tile-2d-play"
+							class="media-tile-2d-play shell-btn-primary"
 							class:on={Boolean(isActive && media.playing)}
 							width-request={playSz}
 							height-request={playSz}

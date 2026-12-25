@@ -1760,3 +1760,111 @@ button.dash-edit-remove:hover {
 	box-shadow: var(--shell-shadow-popover);
 	transition: box-shadow var(--shell-dur-fast) ease;
 }
+
+/* Chromeless embedded PanelShell (host container owns outer border, padding, and header) */
+.shell-panel-shell.embedded-chromeless {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	padding: 0;
+	margin: 0;
+}
+
+.shell-panel-inline-actions {
+	margin-bottom: 2px;
+}
+
+/* Generic Glance renderer (`src/ui/components/GlanceView.svelte`) — tokens only */
+.shell-glance,
+.shell-glance-body {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+}
+
+button.shell-glance,
+button.shell-glance:focus {
+	border-radius: var(--shell-radius-pill);
+	padding: 0 10px;
+	min-height: 0;
+	min-width: 0;
+	transition: background-color var(--shell-dur-fast) ease, transform var(--shell-dur-fast) ease;
+}
+
+button.shell-glance-inline:hover {
+	background-color: var(--shell-tint-2);
+}
+
+button.shell-glance-inline:active {
+	background-color: var(--shell-tint-3);
+}
+
+button.shell-glance-pill:active {
+	transform: scale(0.97);
+}
+
+.shell-glance.tone-success .shell-glance-icon { color: var(--shell-success); }
+.shell-glance.tone-warning .shell-glance-icon { color: var(--shell-warning); }
+.shell-glance.tone-danger .shell-glance-icon { color: var(--shell-danger); }
+.shell-glance.tone-info .shell-glance-icon { color: var(--shell-info); }
+.shell-glance.tone-secondary .shell-glance-icon { color: var(--shell-secondary); }
+
+.shell-glance-sublabel {
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+	color: var(--shell-fg-muted);
+}
+
+.shell-glance-label {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.shell-glance-stacked .shell-glance-label {
+	font-size: 11px;
+	font-weight: 700;
+	line-height: 1;
+	margin-top: 1px;
+}
+
+.shell-glance-stacked .shell-glance-sublabel {
+	font-size: 9px;
+	font-weight: 500;
+	line-height: 1;
+	margin-bottom: 1px;
+}
+
+.shell-glance-badge-wrap {
+	min-width: 22px;
+	min-height: 20px;
+	padding-right: 3px;
+	padding-top: 1px;
+}
+
+.shell-glance-badge {
+	min-width: 11px;
+	min-height: 11px;
+	padding: 0 2px;
+	margin-top: -1px;
+	margin-right: -3px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-danger);
+	color: #ffffff;
+	font-size: 8px;
+	font-weight: 700;
+}
+
+.shell-glance-badge-inline {
+	min-width: 16px;
+	min-height: 16px;
+	padding: 0 4px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-3);
+	color: var(--shell-fg);
+	font-size: 10px;
+	font-weight: 700;
+}

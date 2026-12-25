@@ -418,7 +418,7 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 				icon: 'hourglass_top',
 				order: 52,
 				keywords: ['digital wellbeing', 'focus', 'habits'],
-				relatedPages: ['workspace/notifications', 'workspace/bar', 'workspace/clock-weather']
+				relatedPages: ['workspace/notifications', 'workspace/panels', 'workspace/clock-weather']
 			}
 		],
 		groups: [

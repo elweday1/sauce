@@ -53,6 +53,7 @@
 		folderPaths,
 		iconSize = 38,
 		position = 'bottom',
+		exclusivity = 'ignore',
 		monitor = undefined,
 		anchor = undefined,
 		marginLeft = undefined,
@@ -71,7 +72,8 @@
 	}: {
 		folderPaths: readonly string[];
 		iconSize?: number;
-		position?: DockPosition;
+		position?: DockPosition | 'top';
+		exclusivity?: 'ignore' | 'normal';
 		monitor?: any;
 		anchor?: string;
 		marginLeft?: number;
@@ -472,12 +474,13 @@
 	namespace="shell-dock-stack"
 	windowClass="dock-stack-layer-window"
 	revealerClass="dock-stack-revealer"
-	bodyClass="dock-stack-popover-body dock-stack-layer-body"
+	bodyClass="dock-stack-popover-body dock-stack-layer-body shell-surface-popover"
 	bodyWidth={320}
 	defaultBottomAlign="right"
 	sideDockOffset={false}
 	closeDurationMs={145}
 	{position}
+	{exclusivity}
 	{iconSize}
 	{monitor}
 	{anchor}

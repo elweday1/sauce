@@ -263,7 +263,7 @@ test('daemon provider, overlay, panel, and corner-deck polish contracts hold', (
 		'utf8'
 	);
 	const cdeck = fs.readFileSync(
-		path.join(root, 'src/modules/corner-deck/CornerDeckSurface.svelte'),
+		path.join(root, 'src/modules/panels/PanelsSurface.svelte'),
 		'utf8'
 	);
 	const gestures = fs.readFileSync(path.join(root, 'src/gtk/gestures/index.ts'), 'utf8');

@@ -40,6 +40,7 @@
 		useCapability,
 		useConfigRev,
 		useDeferredReady,
+		type Action,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -296,6 +297,22 @@
 		});
 		return items;
 	}
+
+	const headerActionItems = $derived.by((): readonly Action[] => {
+		if (!audio?.nativeHelperAvailable) return [];
+		return [
+			{
+				id: 'mono',
+				icon: 'hearing',
+				label: audio.monoAudio ? 'Disable Mono Audio downmix' : 'Enable Mono Audio downmix',
+				tooltip: audio.monoAudio
+					? 'Mono Audio: On · Click to restore stereo'
+					: 'Mono Audio: Off · Combine left & right channels',
+				active: audio.monoAudio,
+				run: () => void audio.setMonoAudio(!audio.monoAudio)
+			}
+		];
+	});
 </script>
 
 {#snippet renderStreamRow(st: AudioStreamInfo)}
@@ -610,29 +627,6 @@
 	</box>
 {/snippet}
 
-{#snippet headerActions()}
-	{#if audio?.nativeHelperAvailable}
-		<button
-			class="shell-icon-btn sm audio-hdr-mono-btn"
-			class:on={audio.monoAudio}
-			width-request={34}
-			height-request={34}
-			hexpand={false}
-			vexpand={false}
-			valign="center"
-			focusable
-			aria-pressed={audio.monoAudio}
-			aria-label={audio.monoAudio ? 'Disable Mono Audio downmix' : 'Enable Mono Audio downmix'}
-			tooltip={audio.monoAudio
-				? 'Mono Audio: On · Click to restore stereo'
-				: 'Mono Audio: Off · Combine left & right channels'}
-			onclick={() => void audio.setMonoAudio(!audio.monoAudio)}
-		>
-			<MatIcon name="hearing" size={16} />
-		</button>
-	{/if}
-{/snippet}
-
 <PanelShell
 	title="Audio"
 	subtitle={headerSubtitle}
@@ -660,7 +654,7 @@
 	onClose={() => {
 		if (!handlePanelEscape()) (onClose ?? onclose)?.();
 	}}
-	headerActions={audio?.nativeHelperAvailable ? headerActions : undefined}
+	actionItems={headerActionItems}
 >
 	{#snippet top()}
 		{#if audio}

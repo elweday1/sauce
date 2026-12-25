@@ -13,10 +13,12 @@
 		gskFillLinearGradient,
 		gskFillRoundedRect,
 		gskRect,
+		gskStrokeOpposingGradient,
 		pushRectClip,
 		resolveGskToneRgb,
 		sampleGskPalette
 	} from '../lib/gsk.ts';
+	import { resolveSurfaceMaterial } from '../lib/surface-material.ts';
 	import { isWidgetRtl } from '../lib/surface.ts';
 
 	let {
@@ -164,7 +166,29 @@
 			}
 		}
 
-		gskDrawCapsuleRim(snapshot, capPath, capY, capH, bounds, pal, fgRgb, materialFinish, strokeW);
+		const surfaceMat = resolveSurfaceMaterial(
+			(path, fallback) => desktopStyle.getToken(path, fallback),
+			{ width: capW, height: capH, active: false }
+		);
+		if (materialFinish === 'glass' && !pal.isLight && surfaceMat.rim && bounds) {
+			gskStrokeOpposingGradient(
+				snapshot,
+				capPath,
+				surfaceMat.rim.strokeWidth,
+				capY,
+				capH,
+				surfaceMat.rim.topAlpha,
+				surfaceMat.rim.midAlpha,
+				surfaceMat.rim.bottomAlpha,
+				bounds,
+				undefined,
+				surfaceMat.rim.lightAngleDeg,
+				capX,
+				capW
+			);
+		} else {
+			gskDrawCapsuleRim(snapshot, capPath, capY, capH, bounds, pal, fgRgb, materialFinish, strokeW);
+		}
 	}
 
 	const canvas = createGskCanvasController(snapshotDraw);

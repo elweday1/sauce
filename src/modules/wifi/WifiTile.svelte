@@ -72,6 +72,7 @@
 		{span}
 		{icon}
 		iconFilled={active}
+		tone="info"
 		title="Wi-Fi"
 		{shortTitle}
 		{subtitle}

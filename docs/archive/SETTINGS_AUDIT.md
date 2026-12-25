@@ -4,9 +4,9 @@
 
 **Generated:** 2026-12-23  
 **Companions:**
-- [ARCHITECTURE_V2.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/ARCHITECTURE_V2.md) — North star architecture (everything is a module, 4 verbs, `style` owns blur/glass)
-- [POLISH_PLAN.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/POLISH_PLAN.md) — Polish pass checklist
-- [CONSISTENCY_AUDIT.md](file:///home/nasser/.gemini/antigravity/scratch/shell/docs/CONSISTENCY_AUDIT.md) — Hardcoded color/easing/duration/font drift
+- [ARCHITECTURE_V2.md](../ARCHITECTURE_V2.md) — North star architecture (everything is a module, 4 verbs, `style` owns blur/glass)
+- [POLISH_PLAN.md](POLISH_PLAN.md) — Polish pass checklist
+- [CONSISTENCY_AUDIT.md](CONSISTENCY_AUDIT.md) — Hardcoded color/easing/duration/font drift
 
 ---
 

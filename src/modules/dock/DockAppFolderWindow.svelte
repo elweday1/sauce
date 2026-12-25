@@ -36,6 +36,7 @@
 		allFolders = [],
 		iconSize = 38,
 		position = 'bottom',
+		exclusivity = 'ignore',
 		monitor = undefined,
 		anchor = undefined,
 		marginLeft = undefined,
@@ -60,7 +61,8 @@
 		folder: FolderSlot;
 		allFolders?: readonly FolderSlot[];
 		iconSize?: number;
-		position?: DockPosition;
+		position?: DockPosition | 'top';
+		exclusivity?: 'ignore' | 'normal';
 		monitor?: any;
 		anchor?: string;
 		marginLeft?: number;
@@ -420,12 +422,13 @@
 	namespace="shell-dock-folder"
 	windowClass="dock-app-folder-window"
 	revealerClass="dock-folder-revealer"
-	bodyClass="dock-app-folder-body"
+	bodyClass="dock-app-folder-body shell-surface-popover"
 	bodyWidth={popoverWidth}
 	defaultBottomAlign="left"
 	sideDockOffset={true}
 	closeDurationMs={165}
 	{position}
+	{exclusivity}
 	{iconSize}
 	{monitor}
 	{anchor}
