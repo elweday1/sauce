@@ -5,17 +5,16 @@
 	 * (`src/modules/capture/CaptureOverlay.svelte`).
 	 */
 	import { untrack } from 'svelte';
-	import { announce, focusOnMount, shortcut } from '#ui/a11y';
-	import { createWrappedTextLayout, drawCanvasText, measureCanvasText } from '#ui/canvas-text';
+	import { focusOnMount } from '#ui/a11y';
+	import { drawCanvasText, measureCanvasText } from '#ui/canvas-text';
 	import { dragGesture, listenContextMenu, longPress, stylus } from '#ui/gestures';
 	import { releasePaintable, unwrapPaintableHandle, type PaintableHandle } from '#ui/image';
 	import { isReducedMotion, onFrame, scaleDuration } from '#ui/motion';
 	import { MonitorQuery, setWidgetCursor, setup, SignalScope } from '#ui/surface';
-	import { blurTarget, desktopStyle, sampleWidgetPalette } from '#ui/theme';
+	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import {
 		applyA11yToWindow,
-		CoverImage,
 		createDismissPolicy,
 		dismissTopmostSurface,
 		getA11yStore,

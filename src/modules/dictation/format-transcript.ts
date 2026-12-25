@@ -18,7 +18,7 @@ export function cleanTranscript(raw: string): string {
 	// Strip isolated non-lexical filler sounds (never touches meaningful words like "like" or "so").
 	// Preserve any sentence-ending punctuation before the filler.
 	text = text.replace(
-		/(^|[\s([—–-])(?:u+m+|u+h+|e+r+m*|a+h+|h+m+m*|m+h+m+)\b[\s,;:]*?(?=[.!?\n]|$|[A-Za-z0-9"'(\[])/gi,
+		/(^|[\s([—–-])(?:u+m+|u+h+|e+r+m*|a+h+|h+m+m*|m+h+m+)\b[\s,;:]*?(?=[.!?\n]|$|[A-Za-z0-9"'([]])/gi,
 		(match, lead: string, offset: number, whole: string) => {
 			const nextChar = whole[offset + match.length] ?? '';
 			if (!lead || lead === '\n') return '';

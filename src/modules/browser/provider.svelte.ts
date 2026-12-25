@@ -276,7 +276,6 @@ export class BrowserBridgeProvider implements BrowserContract {
 	#callQuietActive = false;
 	#lastDownloadToastMs = new Map<number, number>();
 	#activeToastHandle: EventHandle | null = null;
-	#emitDownloadToast: EventEmitter | null = null;
 	#emitDownloadPreview: EventEmitter | null = null;
 	#emitWakeLockInhibit: EventEmitter | null = null;
 	#emitWakeLockActivity: EventEmitter | null = null;
@@ -476,15 +475,6 @@ export class BrowserBridgeProvider implements BrowserContract {
 			this.#manifests = this.#enrichManifests(this.#manifests, true);
 		}
 
-		this.#emitDownloadToast =
-			this.#ctx?.register?.('toast', {
-				id: 'browser-download-progress',
-				source: 'browser-download',
-				label: 'Browser Download Progress',
-				icon: 'downloading',
-				singleton: true
-			}) ?? null;
-
 		this.#emitDownloadPreview =
 			this.#ctx?.register?.('preview', {
 				id: 'browser-download',
@@ -586,7 +576,6 @@ export class BrowserBridgeProvider implements BrowserContract {
 		this.#clearNotifBindings();
 		this.#activeToastHandle?.dispose('module-stopped');
 		this.#activeToastHandle = null;
-		this.#emitDownloadToast = null;
 		this.#emitDownloadPreview = null;
 		this.#wakeLockInhibitHandle?.dispose('module-stopped');
 		this.#wakeLockInhibitHandle = null;

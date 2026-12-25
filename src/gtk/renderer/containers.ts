@@ -428,6 +428,7 @@ export function detachChildWidget(
 				}
 				const GLib = getGI('GLib', '2.0');
 				if (typeof GLib?.idle_add === 'function') {
+					// sauce-lint-allow core/no-raw-glib-timers: one-shot deferred GtkWindow destroy after unmount (avoids GTK4 crossing-event UAF)
 					GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, () => {
 						destroyNow();
 						return GLib.SOURCE_REMOVE ?? false;

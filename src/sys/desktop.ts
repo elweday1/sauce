@@ -1043,6 +1043,7 @@ function createGjsDesktopAdapter(): DesktopAdapter {
 		scheduleIdle(fn) {
 			if (typeof GLib?.idle_add === 'function') {
 				let done = false;
+				// sauce-lint-allow core/no-raw-glib-timers: scheduleIdle primitive returns a safeRemoveSource cancel disposer
 				const id = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, () => {
 					done = true;
 					fn();
@@ -1055,6 +1056,7 @@ function createGjsDesktopAdapter(): DesktopAdapter {
 					}
 				};
 			}
+			// sauce-lint-allow core/no-raw-js-timers: scheduleIdle fallback returns a clearTimeout cancel disposer
 			const t = setTimeout(fn, 0);
 			return () => clearTimeout(t);
 		}
@@ -1184,6 +1186,7 @@ function createNodeDesktopAdapter(): DesktopAdapter {
 				const handle = setImmediate(fn);
 				return () => clearImmediate(handle);
 			}
+			// sauce-lint-allow core/no-raw-js-timers: Node scheduleIdle fallback returns a clearTimeout cancel disposer
 			const t = setTimeout(fn, 0);
 			return () => clearTimeout(t);
 		}

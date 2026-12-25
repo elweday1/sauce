@@ -31,7 +31,7 @@ import {
 	watchName,
 	type DbusClient
 } from '#sys/dbus';
-import { listDir, readText, readFileTextAsync } from '#sys/fs';
+import { listDir, readFileTextAsync } from '#sys/fs';
 import { withTimeoutSignal } from '#sys/util';
 import {
 	defineSettings,

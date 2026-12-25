@@ -383,6 +383,7 @@ export async function startResolvedModule(
 			let disposed = false;
 			const startTimer = () => {
 				if (disposed || paused || timer !== null) return;
+				// sauce-lint-allow core/no-raw-js-timers: ctx.schedule() interval cleared on pause/dispose and registered in modScope
 				timer = setInterval(() => {
 					if (disposed || paused) return;
 					try {
@@ -465,6 +466,7 @@ export async function startResolvedModule(
 					};
 					if (debounceMs > 0) {
 						if (debounceTimer !== null) clearTimeout(debounceTimer);
+						// sauce-lint-allow core/no-raw-js-timers: ctx.watch() debounce timer cleared in dispose() and registered in modScope
 						debounceTimer = setTimeout(() => {
 							debounceTimer = null;
 							run();

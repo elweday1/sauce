@@ -2,6 +2,7 @@ import {
 	fileExistsSync,
 	getEnv,
 	getHostGI,
+	logHostInfo,
 	readTextFileSync,
 	writeTextFileAsync
 } from './env.ts';
@@ -116,14 +117,16 @@ export async function start(this: ShellHost): Promise<void> {
 			);
 			// Yield a macrotask between waves so GTK4/Wayland events never starve during boot
 			if (wi + 1 < waves.length && typeof setTimeout === 'function') {
+				// sauce-lint-allow core/no-raw-js-timers: one-shot 0ms boot-wave macrotask yield
 				await new Promise<void>((r) => setTimeout(r, 0));
 			}
 		}
 
 		if (profBoot) {
 			slowStarts.sort((a, b) => b.ms - a.ms);
-			console.log(
-				`[shell:profile] ShellHost.start() ${Math.round(performance.now() - tBoot0)}ms (${waves.length} waves); slowest modules:`,
+			logHostInfo(
+				'shell:profile',
+				`ShellHost.start() ${Math.round(performance.now() - tBoot0)}ms (${waves.length} waves); slowest modules:`,
 				JSON.stringify(slowStarts.slice(0, 15))
 			);
 		}

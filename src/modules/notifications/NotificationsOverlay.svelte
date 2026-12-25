@@ -947,13 +947,11 @@
 	}}
 	onDialogBind={(w) => w?.set_margin_end?.(26)}
 >
-	{#snippet children()}
-		<NotificationsPanel
-			{ctx}
-			presentation="standalone"
-			onclose={() => notifStore.closeCenter()}
-		/>
-	{/snippet}
+	<NotificationsPanel
+		{ctx}
+		presentation="standalone"
+		onclose={() => notifStore.closeCenter()}
+	/>
 </OverlayShell>
 
 <EphemeralSurfaces {monitor} {isTablet} />

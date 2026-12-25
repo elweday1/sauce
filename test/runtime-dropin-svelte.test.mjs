@@ -590,7 +590,7 @@ test('4. Representative stock modules staged in dist/modules/ fast-path prebuilt
 	const sampleIds = [
 		'clock',
 		'battery',
-		'bar',
+		'panels',
 		'audio',
 		'launcher',
 		'notifications',
@@ -644,16 +644,16 @@ test('4. Representative stock modules staged in dist/modules/ fast-path prebuilt
 		}
 
 		assert.ok(
-			fsSync.existsSync(path.join(cacheDir, 'bar', 'BarSurface.svelte.mjs')),
-			'dynamic import("./BarSurface.svelte") inside exported object must compile'
+			fsSync.existsSync(path.join(cacheDir, 'panels', 'PanelsSurface.svelte.mjs')),
+			'dynamic import("./PanelsSurface.svelte") inside exported object must compile'
 		);
 		assert.ok(
-			fsSync.existsSync(path.join(cacheDir, 'bar', 'style.css.mjs')),
+			fsSync.existsSync(path.join(cacheDir, 'panels', 'style.css.mjs')),
 			'dynamic import("./style.css") inside exported object must compile'
 		);
-		const compiledBarEntry = await fs.readFile(path.join(cacheDir, 'bar', 'index.ts.mjs'), 'utf8');
-		assert.ok(compiledBarEntry.includes('./BarSurface.svelte.mjs'));
-		assert.ok(compiledBarEntry.includes('./style.css.mjs'));
+		const compiledPanelsEntry = await fs.readFile(path.join(cacheDir, 'panels', 'index.ts.mjs'), 'utf8');
+		assert.ok(compiledPanelsEntry.includes('./PanelsSurface.svelte.mjs'));
+		assert.ok(compiledPanelsEntry.includes('./style.css.mjs'));
 
 		const mjsFiles = await collectMjsFiles(cacheDir);
 		assert.ok(mjsFiles.length >= sampleIds.length);

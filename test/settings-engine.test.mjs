@@ -731,10 +731,10 @@ test('8. getRelatedPages() combines explicit relatedPages, reverse links, alsoIn
 });
 
 test('9. Built-in Theme Studio & System pages are searchable with zero UI imports and dedupe pane overrides', () => {
-	// Empty registry still indexes built-in pages (look-and-feel/theme, system/modules, system/about)
+	// Empty registry still indexes built-in pages (look-and-feel/theme, look-and-feel/layers, system/modules, system/about)
 	const emptyReg = new SettingsRegistry();
 	assert.equal(emptyReg.getResolvedPages().length, 0, 'getResolvedPages stays empty when no module is registered');
-	assert.equal(emptyReg.getNavigablePages().length, 3);
+	assert.equal(emptyReg.getNavigablePages().length, 4);
 
 	const builtinQueries = [
 		['glass', 'look-and-feel/theme', 'theme-preset'],

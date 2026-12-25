@@ -1216,7 +1216,7 @@ window.shell-settings-window.background.reduce-transparency {
 }
 
 .layers-preview-wallpaper {
-	border-radius: calc(var(--shell-radius-control) - 1px);
+	border-radius: calc(max(0px, var(--shell-radius-control) - 1px));
 	background-image: linear-gradient(
 		145deg,
 		color-mix(in srgb, var(--shell-primary) 12%, var(--shell-well-bg)),
@@ -1239,7 +1239,7 @@ button.layers-preview-chip {
 }
 
 button.layers-preview-chip.strip {
-	border-radius: 6px;
+	border-radius: var(--shell-radius-chip);
 	background-color: color-mix(in srgb, var(--shell-tint-2) 92%, var(--shell-surface-solid));
 }
 

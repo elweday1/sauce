@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import esbuild from 'esbuild';
 
 import { createBoundedCache } from '../src/sys/bounded-cache.ts';
 import { createSearchIndex, scoreTextMatch } from '../src/sys/search.ts';
 import { WM_ACTION_EVENTS, findMissingWmActions } from '../src/ui/lib/action-pipe.ts';
-import { createDismissPolicy, dismissTopmostSurface, getDismissStackDepth } from '../src/ui/lib/dismiss-policy.ts';
 import { createListNav } from '../src/ui/lib/list-nav.ts';
 import { resolvePlacement } from '../src/ui/lib/placement.ts';
 import { createPresence } from '../src/ui/lib/presence.svelte.ts';
@@ -17,6 +19,33 @@ import {
 	resolveSurfaceKind,
 	resolveSurfaceLoader
 } from '../src/ui/lib/surface-families.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(__dirname, '..');
+
+const dismissBuilt = await esbuild.build({
+	entryPoints: [path.join(root, 'src/ui/lib/dismiss-policy.ts')],
+	bundle: true,
+	format: 'esm',
+	platform: 'node',
+	write: false,
+	plugins: [
+		{
+			name: 'stub-gtk',
+			setup(build) {
+				build.onResolve({ filter: /^#gtk$/ }, () => ({ path: '#gtk', namespace: 'stub-gtk' }));
+				build.onLoad({ filter: /.*/, namespace: 'stub-gtk' }, () => ({
+					resolveDir: root,
+					contents: `export { SignalScope } from './src/gtk/runtime/signal-scope.ts';`,
+					loader: 'js'
+				}));
+			}
+		}
+	]
+});
+const { createDismissPolicy, dismissTopmostSurface, getDismissStackDepth } = await import(
+	`data:text/javascript;base64,${Buffer.from(dismissBuilt.outputFiles[0].text).toString('base64')}`
+);
 
 test('BoundedCache enforces LRU, byte cap, TTL expiration, and onEvict', () => {
 	let clock = 1000;

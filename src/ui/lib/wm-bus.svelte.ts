@@ -9,6 +9,7 @@
  */
 
 import type { ModuleContext } from '#host';
+import { SignalScope } from '#gtk';
 import { createRetainedValue } from './bus-state.svelte.ts';
 
 export interface WmColumnTab {
@@ -180,12 +181,13 @@ export function createWmBusClient(
 	});
 
 	let bellIds = $state.raw<Set<number>>(new Set());
-	const bellTimers = new Map<number, ReturnType<typeof setTimeout>>();
+	const bellScope = new SignalScope();
+	const bellTimers = new Map<number, () => void>();
 
 	const clearBellForWindow = (id: number) => {
-		const timer = bellTimers.get(id);
-		if (timer !== undefined) {
-			clearTimeout(timer);
+		const cancel = bellTimers.get(id);
+		if (cancel !== undefined) {
+			cancel();
 			bellTimers.delete(id);
 		}
 		if (bellIds.has(id)) {
@@ -201,8 +203,8 @@ export function createWmBusClient(
 			if (typeof wid !== 'number' || !Number.isFinite(wid) || wid <= 0) return;
 			// Ignore bells for the currently focused window; highlight background windows only.
 			if (winStore.value.focusedWindow?.id === wid) return;
-			const prevTimer = bellTimers.get(wid);
-			if (prevTimer !== undefined) clearTimeout(prevTimer);
+			const prevCancel = bellTimers.get(wid);
+			if (prevCancel !== undefined) prevCancel();
 			if (!bellIds.has(wid)) {
 				const next = new Set(bellIds);
 				next.add(wid);
@@ -210,7 +212,7 @@ export function createWmBusClient(
 			}
 			bellTimers.set(
 				wid,
-				setTimeout(() => clearBellForWindow(wid), 12000)
+				bellScope.timeout(12000, () => clearBellForWindow(wid))
 			);
 		}) ?? null;
 
@@ -443,8 +445,8 @@ export function createWmBusClient(
 		dispose() {
 			offBell?.();
 			offWinFocus?.();
-			for (const timer of bellTimers.values()) clearTimeout(timer);
 			bellTimers.clear();
+			bellScope.dispose();
 			wsStore.dispose();
 			winStore.dispose();
 			colStore.dispose();

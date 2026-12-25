@@ -35,12 +35,13 @@ import {
 	type DbusTarget
 } from '#sys/dbus';
 import { env, udev } from '#sys/desktop';
-import { listDir, readText, writeText, readFileTextAsync } from '#sys/fs';
-import { exec, execAsync } from '#sys/process';
+import { listDir, writeText, readFileTextAsync } from '#sys/fs';
+import { execAsync } from '#sys/process';
 import { findProgramInPathSync } from '#host/env';
 import { HOST_API_VERSION, type ModuleContext } from '#host';
 import { DisposerBag } from '#sys/util';
 import { withTimeoutSignal } from '#sys/util';
+import { logUiWarn } from './log.ts';
 
 async function listDirNamesAsync(dirPath: string, signal?: AbortSignal): Promise<string[]> {
 	if (signal?.aborted) return [];
@@ -322,7 +323,7 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 					upowerErr instanceof Error
 						? upowerErr.message
 						: 'Permission denied writing battery charge threshold';
-				console.warn(`[${self.id}] Failed to set battery charge limit: ${detail}`);
+				logUiWarn(self.id, `Failed to set battery charge limit: ${detail}`);
 				throw new Error(`Failed to set battery charge limit: ${detail}`);
 			}
 		};
@@ -522,7 +523,7 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 			ctx.on<{ profile?: string }>('hardware:set-power-profile', (p) => {
 				if (p?.profile && this.powerProfiles) {
 					void this.powerProfiles.set(p.profile).catch((err) => {
-						console.warn(`[${this.id}] Failed to set power profile:`, err);
+						logUiWarn(this.id, 'Failed to set power profile:', err);
 					});
 				}
 			})

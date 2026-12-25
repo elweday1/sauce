@@ -19,6 +19,7 @@
  */
 
 import { getEnabledRootModuleIds, type HostConfig } from './config.ts';
+import { logHostWarn } from './env.ts';
 import {
 	ModuleLoader,
 	normalizeCapabilityKey,
@@ -201,7 +202,7 @@ export async function resolveModuleGraph(
 	opts: ResolveModuleGraphOptions
 ): Promise<ResolvedModuleGraph> {
 	const { config, loader, registry } = opts;
-	const onWarn = opts.onWarn ?? ((msg) => console.warn(`[shell-host] ${msg}`));
+	const onWarn = opts.onWarn ?? ((msg) => logHostWarn('shell-host', msg));
 
 	const rootIds = opts.rootModuleIds
 		? [...opts.rootModuleIds]

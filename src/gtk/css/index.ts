@@ -5,7 +5,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
-import { SignalScope } from '../runtime/signal-scope.js';
+import { logGtkError } from '../runtime/log.js';
 
 export const CSS_PRIORITY_FALLBACK = 1;
 export const CSS_PRIORITY_THEME = 200;
@@ -89,7 +89,7 @@ function flushComponentCssNow(): void {
 	try {
 		loadProviderString(componentCssProvider, combined);
 	} catch (err) {
-		console.error('[svelte-gjs] Failed to load combined component CSS:', err);
+		logGtkError('svelte-gjs', 'Failed to load combined component CSS:', err);
 	}
 	componentCssDirty = false;
 }
@@ -524,7 +524,7 @@ export class InlineStyleManager {
 			loadProviderString(this.provider, css);
 			this.lastFlushedCss = css;
 		} catch (err) {
-			console.error('[svelte-gjs] Failed to apply inline GTK CSS:', err);
+			logGtkError('svelte-gjs', 'Failed to apply inline GTK CSS:', err);
 		}
 	}
 

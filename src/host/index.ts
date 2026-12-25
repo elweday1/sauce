@@ -10,7 +10,7 @@
 
 import { cloneHostConfig, createDefaultHostConfig, loadHostConfig, type HostConfig } from './config.ts';
 import { HostCssLoader, type HostCssLoaderOptions } from './css-loader.ts';
-import { unrefNodeTimer } from './env.ts';
+import { logHostError, logHostWarn, unrefNodeTimer } from './env.ts';
 import { runHostChecker, type HostCheckerOptions } from './checker.ts';
 import { HostIpcRouter } from './ipc-router.ts';
 import { SauceCoreWorkerHost, type WorkerProcessAdapter } from './worker-host.ts';
@@ -245,8 +245,8 @@ export class ShellHost {
 	applyConfig = applyConfig;
 
 	constructor(options: ShellHostOptions = {}) {
-		this.onWarn = options.onWarn ?? ((msg) => console.warn(`[shell-host] ${msg}`));
-		this.onError = options.onError ?? ((msg, err) => console.error(`[shell-host] ${msg}`, err));
+		this.onWarn = options.onWarn ?? ((msg) => logHostWarn('shell-host', msg));
+		this.onError = options.onError ?? ((msg, err) => logHostError('shell-host', msg, err));
 
 		this._config = options.config
 			? cloneHostConfig(options.config)
@@ -523,6 +523,7 @@ export class ShellHost {
 			return (await Promise.race([
 				handle.result,
 				new Promise<unknown>((resolve) => {
+					// sauce-lint-allow core/no-raw-js-timers: request timeout tracked in timer and cleared in finally()
 					timer = setTimeout(() => {
 						timer = null;
 						if (!handle.disposed) handle.dispose('timeout');
@@ -835,6 +836,7 @@ export class ShellHost {
 		await Promise.race([
 			stopping,
 			new Promise<void>((resolve) => {
+				// sauce-lint-allow core/no-raw-js-timers: shutdown deadline timer cleared in stopping.finally()
 				const timer = setTimeout(() => {
 					timedOut = true;
 					resolve();
@@ -883,6 +885,7 @@ export class ShellHost {
 	scheduleDehydrationTimer(id: string, delayMs: number): void {
 		this.clearDehydrationTimer(id);
 		if (!this._running || !Number.isFinite(delayMs) || delayMs <= 0) return;
+		// sauce-lint-allow core/no-raw-js-timers: dehydration timer tracked in this.dehydrationTimers and cleared in clearDehydrationTimer()/stop()
 		const timer = setTimeout(() => {
 			if (this.dehydrationTimers.get(id) === timer) this.dehydrationTimers.delete(id);
 			if (!this._running || !this.activeModules.has(id)) return;

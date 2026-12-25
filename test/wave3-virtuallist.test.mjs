@@ -628,7 +628,6 @@ test('2. virtualList() attachment preserves legacy API + runs unbindRow and guar
 
 test('3. Wave 3 contract invariants: zero #gtk/gi leakage in modules/settings, VirtualList wired, and all modified .svelte files compile cleanly', () => {
 	const filesMustHaveZeroGtk = [
-		'src/modules/software-depot/DepotPanel.svelte',
 		'src/modules/notifications/AppRulesPane.svelte',
 		'src/modules/notifications/NotificationsPanel.svelte',
 		'src/settings/SettingsWindow.svelte',
@@ -647,7 +646,6 @@ test('3. Wave 3 contract invariants: zero #gtk/gi leakage in modules/settings, V
 	assert.match(uiBarrel, /export\s+\{\s*default\s+as\s+VirtualList\s*\}\s+from\s+['"]\.\/components\/VirtualList\.svelte['"]/);
 
 	for (const rel of [
-		'src/modules/software-depot/DepotPanel.svelte',
 		'src/modules/notifications/AppRulesPane.svelte',
 		'src/modules/notifications/NotificationsPanel.svelte',
 		'src/settings/SettingsWindow.svelte'

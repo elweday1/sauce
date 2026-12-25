@@ -6,6 +6,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { logGtkError } from '../runtime/log.js';
 
 export type GskSnapshotCallback = (widget: any, snapshot: any, width: number, height: number) => void;
 
@@ -42,7 +43,7 @@ function getGskCanvasClass(): (new () => any) | null {
 					try {
 						cb(this, snapshot, w, h);
 					} catch (err) {
-						console.error('[gsk-surface] snapshot callback error:', err);
+						logGtkError('gsk-surface', 'snapshot callback error:', err);
 					}
 				}
 			}

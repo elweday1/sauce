@@ -5,7 +5,7 @@
 	import type { AudioContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
 	import { ControlTile, truncate, useCapability, type CapabilityHostLike } from '#ui';
-	import { configRevision, getAudioInputContext, resolveMicStepPercent, type AudioInputConfig } from './index.ts';
+	import { configRevision, getAudioInputContext, resolveMicStepPercent, type AudioInputConfig } from './audio-input.ts';
 	import AudioInputPanel from './AudioInputPanel.svelte';
 
 	let {

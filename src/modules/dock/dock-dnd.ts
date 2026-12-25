@@ -242,7 +242,7 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 				} = state;
 				const stride = options.getItemStride();
 				let residualPrimary = primaryDelta;
-				let residualCross = crossDelta;
+				const residualCross = crossDelta;
 				let settledViaCallback = false;
 
 				// Commit the reorder/pin/unpin BEFORE settling dragX/dragY so the icon

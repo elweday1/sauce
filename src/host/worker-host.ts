@@ -17,6 +17,8 @@ import {
 	getHomeDir,
 	getNodeBuiltin,
 	isExecutableSync,
+	logHostError,
+	logHostWarn,
 	readTextFileSync
 } from './env.ts';
 import type {
@@ -57,6 +59,7 @@ const SIGKILL_ESCALATION_MS = 2000;
 
 function withTimeout(promise: Promise<void>, ms: number): Promise<void> {
 	return new Promise<void>((resolve) => {
+		// sauce-lint-allow core/no-raw-js-timers: bounded await helper cleared on promise settle
 		const timer = setTimeout(resolve, ms);
 		promise.then(
 			() => {
@@ -359,6 +362,8 @@ export class SauceCoreWorkerHost {
 	private restartPromise: Promise<boolean> | null = null;
 	private readyResolve: ((ok: boolean) => void) | null = null;
 	private readyTimer: ReturnType<typeof setTimeout> | null = null;
+	private restartBackoffTimer: ReturnType<typeof setTimeout> | null = null;
+	private restartBackoffResolve: (() => void) | null = null;
 	private writeChain: Promise<void> = Promise.resolve();
 	private writeQueueDepth = 0;
 	private reqSeq = 0;
@@ -374,8 +379,8 @@ export class SauceCoreWorkerHost {
 		this.explicitNativeCorePath = options.nativeCorePath;
 		this.explicitProcessAdapter = options.processAdapter;
 		this.defaultCallTimeoutMs = options.defaultCallTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
-		this.onWarn = options.onWarn ?? ((m) => console.warn(`[worker-host] ${m}`));
-		this.onError = options.onError ?? ((m, err) => console.error(`[worker-host] ${m}`, err));
+		this.onWarn = options.onWarn ?? ((m) => logHostWarn('worker-host', m));
+		this.onError = options.onError ?? ((m, err) => logHostError('worker-host', m, err));
 		this.onEvent = options.onEvent;
 	}
 
@@ -625,6 +630,7 @@ export class SauceCoreWorkerHost {
 
 		this.startPromise = new Promise<boolean>((resolve) => {
 			this.readyResolve = resolve;
+			// sauce-lint-allow core/no-raw-js-timers: worker readiness timeout tracked in this.readyTimer and cleared on ready/cleanupChildOnly()
 			this.readyTimer = setTimeout(() => {
 				this.readyTimer = null;
 				if (this.child === child) {
@@ -645,6 +651,7 @@ export class SauceCoreWorkerHost {
 				} catch {
 					// ignore
 				}
+				// sauce-lint-allow core/no-raw-js-timers: startup timeout SIGKILL escalation cleared on child.exited
 				const killTimer = setTimeout(() => {
 					try {
 						child.kill('SIGKILL');
@@ -711,6 +718,15 @@ export class SauceCoreWorkerHost {
 			clearTimeout(this.readyTimer);
 			this.readyTimer = null;
 		}
+		if (this.restartBackoffTimer) {
+			clearTimeout(this.restartBackoffTimer);
+			this.restartBackoffTimer = null;
+		}
+		if (this.restartBackoffResolve) {
+			const fn = this.restartBackoffResolve;
+			this.restartBackoffResolve = null;
+			fn();
+		}
 		if (this.readyResolve) {
 			const fn = this.readyResolve;
 			this.readyResolve = null;
@@ -756,7 +772,15 @@ export class SauceCoreWorkerHost {
 			const backoffMs = [200, 500, 1500, 3000][Math.min(3, this.crashTimestamps.length - 1)] ?? 1500;
 			this.onEvent?.('worker:restarting', { crashCount: this._crashCount, backoffMs });
 
-			await new Promise<void>((r) => setTimeout(r, backoffMs));
+			await new Promise<void>((resolve) => {
+				this.restartBackoffResolve = resolve;
+				// sauce-lint-allow core/no-raw-js-timers: crash-restart backoff timer tracked in restartBackoffTimer and cleared in cleanupChildOnly()/stop()
+				this.restartBackoffTimer = setTimeout(() => {
+					this.restartBackoffTimer = null;
+					this.restartBackoffResolve = null;
+					resolve();
+				}, backoffMs);
+			});
 			if (this.disposed || this.manualStopping) return false;
 
 			return this.reloadRegisteredModules();
@@ -884,7 +908,8 @@ export class SauceCoreWorkerHost {
 		return new Promise((resolve, reject) => {
 			const timer =
 				timeoutMs > 0
-					? setTimeout(() => {
+					? // sauce-lint-allow core/no-raw-js-timers: control RPC timeout tracked in pendingCalls and cleared on reply/send-fail/stop
+						setTimeout(() => {
 							this.pendingCalls.delete(id);
 							reject(new Error(`sauce-core control "${type}" timed out after ${timeoutMs}ms`));
 						}, timeoutMs)
@@ -966,7 +991,8 @@ export class SauceCoreWorkerHost {
 		return new Promise<T>((resolve, reject) => {
 			const timer =
 				timeoutMs > 0
-					? setTimeout(() => {
+					? // sauce-lint-allow core/no-raw-js-timers: worker call timeout tracked in pendingCalls and cleared on reply/send-fail/stop
+						setTimeout(() => {
 							this.pendingCalls.delete(id);
 							reject(
 								new Error(
@@ -1035,6 +1061,15 @@ export class SauceCoreWorkerHost {
 			clearTimeout(this.readyTimer);
 			this.readyTimer = null;
 		}
+		if (this.restartBackoffTimer) {
+			clearTimeout(this.restartBackoffTimer);
+			this.restartBackoffTimer = null;
+		}
+		if (this.restartBackoffResolve) {
+			const fn = this.restartBackoffResolve;
+			this.restartBackoffResolve = null;
+			fn();
+		}
 		if (this.readyResolve) {
 			const fn = this.readyResolve;
 			this.readyResolve = null;
@@ -1060,6 +1095,7 @@ export class SauceCoreWorkerHost {
 		} catch {
 			// ignore
 		}
+		// sauce-lint-allow core/no-raw-js-timers: shutdown SIGKILL escalation timer cleared on target.exited and after await
 		const killTimer = setTimeout(() => {
 			try {
 				target.kill('SIGKILL');

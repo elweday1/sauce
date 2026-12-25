@@ -69,7 +69,8 @@ export {
 	type GskSnapshotCallback,
 	type GskStrokeOptions,
 	type GskTextLayoutHandle,
-	type GskTextOptions
+	type GskTextOptions,
+	type Rgb01
 };
 
 export type GpuBarTone = 'primary' | 'secondary' | 'warn' | 'error' | 'success';

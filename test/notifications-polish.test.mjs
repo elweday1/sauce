@@ -258,12 +258,16 @@ test('daemon provider, overlay, panel, and corner-deck polish contracts hold', (
 		path.join(root, 'src/modules/notifications/NotificationsPanel.svelte'),
 		'utf8'
 	);
+	const card = fs.readFileSync(
+		path.join(root, 'src/modules/notifications/NotificationCard.svelte'),
+		'utf8'
+	);
 	const notifCss = fs.readFileSync(
 		path.join(root, 'src/modules/notifications/style.css'),
 		'utf8'
 	);
 	const cdeck = fs.readFileSync(
-		path.join(root, 'src/modules/panels/PanelsSurface.svelte'),
+		path.join(root, 'src/modules/panels/PanelStrip.svelte'),
 		'utf8'
 	);
 	const gestures = fs.readFileSync(path.join(root, 'src/gtk/gestures/index.ts'), 'utf8');
@@ -274,18 +278,19 @@ test('daemon provider, overlay, panel, and corner-deck polish contracts hold', (
 	assert.match(overlay, /<gsk-canvas/);
 	assert.doesNotMatch(overlay, /<drawingarea/);
 	assert.match(overlay, /setGskSnapshotFunc/);
-	assert.match(overlay, /markup=\{bodyMarkup\}/);
-	assert.match(overlay, /np-pin-btn/);
-	assert.match(overlay, /np-critical-rail/);
-	assert.match(overlay, /np-otp-code/);
+	assert.match(overlay, /<NotificationCard\b/);
+	assert.match(panel, /<NotificationCard\b/);
+	assert.match(card, /markup=\{bodyMarkup\}/);
+	assert.match(card, /np-pin-btn/);
+	assert.match(card, /np-critical-rail/);
+	assert.match(card, /np-otp-code/);
+	assert.match(card, /notif-unread-dot/);
 	assert.match(overlay, /animateWidgetExit/);
 	assert.match(panel, /splitNotificationDayBuckets/);
-	assert.match(panel, /notif-unread-dot/);
-	assert.match(panel, /markup=\{bodyMarkup\}/);
 	assert.match(panel, /notif-search-box/);
 	assert.match(panel, /notif-filter-chip/);
-	assert.match(panel, /clickGesture\([\s\S]*?button:\s*2/);
-	assert.match(panel, /items=\{\(\) => buildItemMenu\(item\)\}/);
+	assert.match(card, /clickGesture\([\s\S]*?button:\s*2/);
+	assert.match(panel, /menuItems=\{\(\) => buildItemMenu\(item\)\}/);
 	assert.match(panel, /animateWidgetExit/);
 	assert.match(panel, /tailLimits/);
 	assert.doesNotMatch(panel, /onpointerdowncapture/);
@@ -297,7 +302,7 @@ test('daemon provider, overlay, panel, and corner-deck polish contracts hold', (
 	// Avoid resting GSK transform layer on every notification group during scroll
 	assert.doesNotMatch(notifCss, /\.notif-group-wrap[^{]*\{[^}]*transform:\s*scale\(1\)/);
 	assert.match(cdeck, /notifications:register-controller/);
-	assert.match(cdeck, /notifications\?\.markRead\?\.\(\)/);
+	assert.match(panel, /markRead\?\.\(\)/);
 	assert.match(gestures, /from '\.\.\/motion\/child-transform\.js'/);
 	assert.doesNotMatch(overlay, /#gtk|\bgetGI\b/);
 	assert.doesNotMatch(panel, /#gtk|\bgetGI\b/);

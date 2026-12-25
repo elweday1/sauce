@@ -28,7 +28,7 @@
 	const resolvedCtx = $derived(ctx ?? getSysmonContext());
 	const sessionCap = useCapability<SessionContract>(() => resolvedCtx, null, 'session');
 	const session = $derived(sessionProp ?? sessionCap.value ?? null);
-	const store = getSysmonStore(() => session);
+	const store = getSysmonStore(() => session ?? undefined);
 	const m = $derived(store.current);
 	const hasSample = $derived(m.totalGb > 0);
 	const triggerExpand = $derived(onExpand ?? onexpand ?? onOpenPanel);

@@ -106,8 +106,8 @@ export function resolvePlacement(opts: PlacementOptions): ResolvedPlacement {
 	}
 
 	const finalPhys = toPhysicalSide(side, rtl);
-	let x = anchor.x;
-	let y = anchor.y;
+	let x: number;
+	let y: number;
 
 	if (finalPhys === 'top' || finalPhys === 'bottom') {
 		y = finalPhys === 'bottom' ? anchor.y + anchor.height + gap : anchor.y - gap - height;

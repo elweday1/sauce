@@ -225,8 +225,7 @@
 		}
 	}}
 >
-	{#snippet children()}
-		<centerbox class="pm-header">
+	<centerbox class="pm-header">
 			<box type="start" spacing={8} valign="center">
 				<label class="pm-title">Power</label>
 				<label class="pm-subtitle">Hold button or shortcut</label>
@@ -350,5 +349,4 @@
 				</button>
 			</centerbox>
 		{/if}
-	{/snippet}
 </OverlayShell>

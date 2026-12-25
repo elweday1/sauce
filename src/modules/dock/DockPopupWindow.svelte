@@ -308,7 +308,7 @@
 </script>
 
 <LayerSurface
-	id={`dock.popup`}
+	id="dock.popup"
 	{namespace}
 	windowClass={['shell-popover', windowClass, 'blur-r-popover']}
 	exclusivityOverride={exclusivity}

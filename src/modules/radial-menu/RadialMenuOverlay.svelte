@@ -332,6 +332,44 @@
 		onUp: (ev) => commitPolarAt(ev.x, ev.y)
 	});
 
+	function parseCommandArgv(raw: string): string[] {
+		const argv: string[] = [];
+		let cur = '';
+		let quote: '"' | "'" | null = null;
+		let escaped = false;
+		for (let i = 0; i < raw.length; i++) {
+			const ch = raw[i]!;
+			if (escaped) {
+				cur += ch;
+				escaped = false;
+				continue;
+			}
+			if (ch === '\\' && quote !== "'") {
+				escaped = true;
+				continue;
+			}
+			if (quote) {
+				if (ch === quote) quote = null;
+				else cur += ch;
+				continue;
+			}
+			if (ch === '"' || ch === "'") {
+				quote = ch;
+				continue;
+			}
+			if (/\s/.test(ch)) {
+				if (cur.length > 0) {
+					argv.push(cur);
+					cur = '';
+				}
+				continue;
+			}
+			cur += ch;
+		}
+		if (cur.length > 0) argv.push(cur);
+		return argv;
+	}
+
 	function runAction(item: RadialActionItem) {
 		closeRadialMenu();
 
@@ -342,10 +380,10 @@
 			return;
 		}
 		if (item.kind === 'command') {
-			const cmd = item.action.trim();
-			if (cmd) {
+			const argv = parseCommandArgv(item.action.trim());
+			if (argv.length > 0) {
 				setTimeout(() => {
-					void exec(['sh', '-c', cmd]);
+					void exec(argv);
 				}, 24);
 			}
 			return;
@@ -367,7 +405,7 @@
 		setTimeout(() => {
 			switch (item.action) {
 				case 'lock':
-					if (ctx?.hasCapability?.('lock') || ctx?.getActiveModules?.().some((m) => m.id === 'lock')) {
+					if (ctx?.hasCapability?.('session-lock')) {
 						ctx.emit('lock:request');
 					} else {
 						void exec(['loginctl', 'lock-session']);
@@ -567,7 +605,7 @@
 		let hadFocus = false;
 		const id = w.connect('notify::is-active', () => {
 			try {
-				const active = Boolean(w.is_active?.() ?? w.get_property?.('is-active'));
+				const active = Boolean(w.is_active ?? w.get_property?.('is-active'));
 				if (active) {
 					hadFocus = true;
 				} else if (hadFocus) {

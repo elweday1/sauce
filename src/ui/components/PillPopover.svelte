@@ -1,5 +1,9 @@
 <script module lang="ts">
 	let nextPillPopoverId = 0;
+	function allocPillPopoverId(): number {
+		nextPillPopoverId += 1;
+		return nextPillPopoverId;
+	}
 </script>
 
 <script lang="ts">
@@ -62,7 +66,7 @@
 
 	let popoverWidget: any = null;
 	const dismissPolicy = createDismissPolicy({
-		id: `pill-popover:${++nextPillPopoverId}`,
+		id: `pill-popover:${allocPillPopoverId()}`,
 		groupId: 'pill-popover',
 		onDismiss: () => requestClose()
 	});

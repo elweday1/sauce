@@ -7,7 +7,8 @@ import { getContext, mount, unmount } from 'svelte';
 import { flushPendingCss, loadCss, inlineStyleManager } from './css/index.js';
 import { ensureLayerShellPreload, sanitizePreloadEnv } from './layer-shell/index.js';
 import { getGI, requireGI } from './runtime/gi.js';
-import { safeRemoveSource } from './runtime/signal-scope.js';
+import { logGtkError } from './runtime/log.js';
+import { safeRemoveSource, SignalScope } from './runtime/signal-scope.js';
 import { createRootNode, renderer, type GtkElementNode } from './renderer/index.js';
 import { setGtkEventErrorHandler } from './renderer/events.js';
 import type { ContainerKind, GtkWidgetLike } from './renderer/types.js';
@@ -204,6 +205,7 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 		flags: options.flags ?? Gio.ApplicationFlags.DEFAULT_FLAGS
 	});
 
+	const appScope = new SignalScope();
 	let mounted: MountedGtkApp | null = null;
 	let autoQuitSourceId: number | null = null;
 	let disposePerfMonitor: (() => void) | null = null;
@@ -214,10 +216,10 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 			try {
 				options.onError(err);
 			} catch (cbErr) {
-				console.error('[svelte-gjs] Error inside onError handler:', cbErr);
+				logGtkError('svelte-gjs', 'Error inside onError handler:', cbErr);
 			}
 		} else {
-			console.error(`[svelte-gjs] ${context}:`, err);
+			logGtkError('svelte-gjs', `${context}:`, err);
 		}
 	};
 
@@ -230,7 +232,7 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 		reportError(`Event error on <${info.tag}> (${info.type})`, err);
 	});
 
-	app.connect('activate', () => {
+	appScope.connect(app, 'activate', () => {
 		if (mounted) {
 			// Application already running — raise active window if present
 			app.get_active_window?.()?.present?.();
@@ -345,7 +347,7 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 		}
 	}
 
-	app.connect('shutdown', () => {
+	appScope.connect(app, 'shutdown', () => {
 		setGtkEventErrorHandler(null);
 		if (autoQuitSourceId !== null) {
 			removeGLibSource(autoQuitSourceId);
@@ -365,7 +367,7 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 			try {
 				void m.unmount().catch((err) => {
 					if (!options.onError) {
-						console.error('[svelte-gjs] Error during unmount:', err);
+						logGtkError('svelte-gjs', 'Error during unmount:', err);
 					}
 				});
 			} catch (err) {
@@ -379,6 +381,7 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 				// ignore
 			}
 		}
+		appScope.dispose();
 	});
 
 	const argv = options.argv ?? ((globalThis as Record<string, any>).ARGV as string[] | undefined) ?? [];

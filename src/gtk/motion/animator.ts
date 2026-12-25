@@ -15,6 +15,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { logGtkError } from '../runtime/log.js';
 import { safeRemoveSource, SignalScope } from '../runtime/signal-scope.js';
 import { registerWidgetDisposer } from '../renderer/disposers.js';
 
@@ -222,7 +223,7 @@ export function createWidgetAnimator(
 			if (autoDraw) w.queue_draw?.();
 			return keepGoing;
 		} catch (err) {
-			console.error('[motion/animator] Tick callback error (stopping animator):', err);
+			logGtkError('motion/animator', 'Tick callback error (stopping animator):', err);
 			stop();
 			return false;
 		}

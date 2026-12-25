@@ -10,7 +10,8 @@
 import '../runtime/polyfills.js';
 import { createSubscriber } from 'svelte/reactivity';
 import { getGI } from '../runtime/gi.js';
-import { connectManaged, safeRemoveSource } from '../runtime/signal-scope.js';
+import { logGtkError } from '../runtime/log.js';
+import { connectManaged, SignalScope } from '../runtime/signal-scope.js';
 import { toKebabCase, toSnakeCase } from '../renderer/properties.js';
 
 export interface ReactiveBox<T> {
@@ -335,60 +336,22 @@ export function poll<T>(
 		};
 
 		const GLib = getGI('GLib', '2.0');
-		const hasGlibTimers = Boolean(
-			(GLib?.timeout_add_seconds || GLib?.timeout_add) &&
-				(GLib?.Source?.remove || GLib?.source_remove)
-		);
-
-		let activeSourceId: number | null = null;
-		let activeTimeout: ReturnType<typeof setTimeout> | null = null;
+		const timerScope = new SignalScope();
+		let cancelTimer: (() => void) | null = null;
 
 		const clearTimer = () => {
-			if (activeSourceId !== null) {
-				const id = activeSourceId;
-				activeSourceId = null;
-				safeRemoveSource(GLib, id);
-			}
-			if (activeTimeout !== null) {
-				clearTimeout(activeTimeout);
-				activeTimeout = null;
+			if (cancelTimer !== null) {
+				cancelTimer();
+				cancelTimer = null;
 			}
 		};
 
 		const scheduleNext = () => {
 			if (cancelled || currentlyPaused) return;
-			if (activeSourceId !== null || activeTimeout !== null) return;
-			const useSeconds =
-				intervalMs >= 1000 &&
-				intervalMs % 1000 === 0 &&
-				typeof GLib?.timeout_add_seconds === 'function';
-
-			if (hasGlibTimers) {
-				const cb = () => {
-					activeSourceId = null;
-					if (cancelled) return GLib.SOURCE_REMOVE ?? false;
-					if (isPaused()) {
-						currentlyPaused = true;
-						return GLib.SOURCE_REMOVE ?? false;
-					}
-					runOnce();
-					scheduleNext();
-					return GLib.SOURCE_REMOVE ?? false;
-				};
-				if (useSeconds) {
-					activeSourceId = GLib.timeout_add_seconds(
-						GLib.PRIORITY_DEFAULT_IDLE ?? 200,
-						Math.round(intervalMs / 1000),
-						cb
-					);
-				} else {
-					activeSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, intervalMs, cb);
-				}
-				return;
-			}
-
-			activeTimeout = setTimeout(() => {
-				activeTimeout = null;
+			if (cancelTimer !== null) return;
+			const useSeconds = intervalMs >= 1000 && intervalMs % 1000 === 0;
+			const onTick = () => {
+				cancelTimer = null;
 				if (cancelled) return;
 				if (isPaused()) {
 					currentlyPaused = true;
@@ -396,7 +359,16 @@ export function poll<T>(
 				}
 				runOnce();
 				scheduleNext();
-			}, intervalMs);
+			};
+			if (useSeconds) {
+				cancelTimer = timerScope.timeoutSeconds(
+					Math.round(intervalMs / 1000),
+					onTick,
+					GLib?.PRIORITY_DEFAULT_IDLE ?? 200
+				);
+			} else {
+				cancelTimer = timerScope.timeout(intervalMs, onTick, GLib?.PRIORITY_DEFAULT ?? 0);
+			}
 		};
 
 		const syncPaused = (pausedNow: boolean) => {
@@ -474,20 +446,11 @@ export function subprocess<T>(
 		let proc: any = null;
 		let stdout: any = null;
 		let exited = false;
-		let forceKillSourceId: number | null = null;
-		let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+		const killScope = new SignalScope();
 		const cancellable = new Gio.Cancellable();
 
 		const clearKillTimer = () => {
-			if (forceKillSourceId !== null) {
-				const id = forceKillSourceId;
-				forceKillSourceId = null;
-				safeRemoveSource(GLib, id);
-			}
-			if (forceKillTimer !== null) {
-				clearTimeout(forceKillTimer);
-				forceKillTimer = null;
-			}
+			killScope.dispose();
 		};
 
 		const closeStdout = () => {
@@ -555,7 +518,7 @@ export function subprocess<T>(
 			readNext();
 		} catch (err) {
 			closeStdout();
-			console.error('[svelte-gjs] Failed to spawn subprocess:', err);
+			logGtkError('svelte-gjs', 'Failed to spawn subprocess:', err);
 		}
 
 		return () => {
@@ -579,8 +542,6 @@ export function subprocess<T>(
 				}
 				if (sentSigterm) {
 					const escalate = () => {
-						forceKillSourceId = null;
-						forceKillTimer = null;
 						if (exited) return;
 						try {
 							if (!targetProc.get_if_exited?.() && !targetProc.get_if_signaled?.()) {
@@ -590,14 +551,7 @@ export function subprocess<T>(
 							// ignore
 						}
 					};
-					if (GLib?.timeout_add) {
-						forceKillSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, 500, () => {
-							escalate();
-							return GLib.SOURCE_REMOVE ?? false;
-						});
-					} else {
-						forceKillTimer = setTimeout(escalate, 500);
-					}
+					killScope.timeout(500, escalate, GLib?.PRIORITY_DEFAULT ?? 0);
 				} else {
 					try {
 						targetProc.force_exit?.();

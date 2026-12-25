@@ -21,6 +21,10 @@ async function loadTsModule(relPath) {
 			{
 				name: 'mock-shell-internals',
 				setup(build) {
+					build.onResolve({ filter: /^#ui\/lib\/(math-eval|emoji-data)(\.ts)?$/ }, (args) => {
+						const sub = args.path.replace(/^#ui\//, '').replace(/(\.ts)?$/, '.ts');
+						return { path: path.join(root, 'src', 'ui', sub) };
+					});
 					build.onResolve({ filter: /^#(gtk|host|ui|modules)/ }, (args) => ({
 						path: args.path,
 						namespace: 'shell-mock'
@@ -215,74 +219,146 @@ ping -c 1 "$1"
 
 test('5b. External Vicinae extensions (clipboard, files, store) load and render via extension-host', async () => {
 	const hostPath = path.join(root, 'src', 'modules', 'launcher', 'runtime', 'extension-host.mjs');
-	const extRoot = path.join(os.homedir(), '.config', 'shell', 'launcher', 'extensions');
-	const proc = spawn('node', [hostPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+	const userExtRoot = path.join(os.homedir(), '.config', 'shell', 'launcher', 'extensions');
+	const hasUserExts = await fs
+		.access(path.join(userExtRoot, 'clipboard', 'history.js'))
+		.then(() => fs.access(path.join(userExtRoot, 'files', 'search.js')))
+		.then(() => true)
+		.catch(() => false);
 
+	let tmpExtRoot = null;
+	const extRoot = hasUserExts
+		? userExtRoot
+		: (tmpExtRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'shell-ext-5b-')));
+
+	if (tmpExtRoot) {
+		const clipDir = path.join(tmpExtRoot, 'clipboard');
+		const filesDir = path.join(tmpExtRoot, 'files');
+		await fs.mkdir(clipDir, { recursive: true });
+		await fs.mkdir(filesDir, { recursive: true });
+		await fs.writeFile(
+			path.join(clipDir, 'package.json'),
+			JSON.stringify({ name: 'clipboard', title: 'Clipboard', commands: [{ name: 'history', title: 'History', mode: 'view' }] })
+		);
+		await fs.writeFile(
+			path.join(clipDir, 'history.js'),
+			`
+const React = require('react');
+const { List, Clipboard } = require('@raycast/api');
+module.exports.default = function History() {
+	const [entries, setEntries] = React.useState([]);
+	React.useEffect(() => {
+		Clipboard.readHistory().then((res) => setEntries(Array.isArray(res) ? res : (res?.entries ?? [])));
+	}, []);
+	return React.createElement(
+		List,
+		{ navigationTitle: 'Clipboard History' },
+		entries.map((e) => React.createElement(List.Item, { key: e.id, id: e.id, title: e.text }))
+	);
+};
+`
+		);
+		await fs.writeFile(
+			path.join(filesDir, 'package.json'),
+			JSON.stringify({ name: 'files', title: 'Files', commands: [{ name: 'search', title: 'Search', mode: 'view' }] })
+		);
+		await fs.writeFile(
+			path.join(filesDir, 'search.js'),
+			`
+const React = require('react');
+const { List } = require('@raycast/api');
+module.exports.default = function SearchFiles() {
+	return React.createElement(List, { navigationTitle: 'Search Files' });
+};
+`
+		);
+	}
+
+	const proc = spawn('node', [hostPath], { stdio: ['pipe', 'pipe', 'pipe'] });
 	const rendered = new Map();
-	await new Promise((resolve, reject) => {
-		const timer = setTimeout(() => reject(new Error('External extensions test timed out')), 5000);
-		let buf = '';
-		proc.stdout.on('data', (chunk) => {
-			buf += chunk.toString();
-			const lines = buf.split('\n');
-			buf = lines.pop() || '';
-			for (const line of lines) {
-				if (!line.trim()) continue;
-				const msg = JSON.parse(line);
-				if (msg.type === 'ready') {
-					proc.stdin.write(
-						JSON.stringify({
-							type: 'run',
-							sessionId: 'clip-1',
-							extensionId: 'clipboard',
-							extensionName: 'clipboard',
-							extensionDir: path.join(extRoot, 'clipboard'),
-							commandFile: path.join(extRoot, 'clipboard', 'history.js'),
-							commandName: 'history',
-							mode: 'view'
-						}) + '\n'
-					);
-					proc.stdin.write(
-						JSON.stringify({
-							type: 'run',
-							sessionId: 'files-1',
-							extensionId: 'files',
-							extensionName: 'files',
-							extensionDir: path.join(extRoot, 'files'),
-							commandFile: path.join(extRoot, 'files', 'search.js'),
-							commandName: 'search',
-							mode: 'view'
-						}) + '\n'
-					);
-				} else if (msg.type === 'rpc' && msg.method === 'clipboardReadHistory') {
-					proc.stdin.write(
-						JSON.stringify({
-							type: 'rpcReply',
-							id: msg.id,
-							result: { entries: [{ id: '1', text: 'hello world', timestamp: Date.now() }] }
-						}) + '\n'
-					);
-				} else if (msg.type === 'render') {
-					rendered.set(msg.sessionId, msg.view);
-					if (
-						rendered.get('clip-1')?.sections?.[0]?.items?.length === 1 &&
-						rendered.has('files-1')
-					) {
-						clearTimeout(timer);
-						proc.stdin.write(JSON.stringify({ type: 'shutdown' }) + '\n');
-						resolve();
+	try {
+		await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('External extensions test timed out')), 5000);
+			let buf = '';
+			proc.stdout.on('data', (chunk) => {
+				buf += chunk.toString();
+				const lines = buf.split('\n');
+				buf = lines.pop() || '';
+				for (const line of lines) {
+					if (!line.trim()) continue;
+					const msg = JSON.parse(line);
+					if (msg.type === 'ready') {
+						proc.stdin.write(
+							JSON.stringify({
+								type: 'run',
+								sessionId: 'clip-1',
+								extensionId: 'clipboard',
+								extensionName: 'clipboard',
+								extensionDir: path.join(extRoot, 'clipboard'),
+								commandFile: path.join(extRoot, 'clipboard', 'history.js'),
+								commandName: 'history',
+								mode: 'view'
+							}) + '\n'
+						);
+						proc.stdin.write(
+							JSON.stringify({
+								type: 'run',
+								sessionId: 'files-1',
+								extensionId: 'files',
+								extensionName: 'files',
+								extensionDir: path.join(extRoot, 'files'),
+								commandFile: path.join(extRoot, 'files', 'search.js'),
+								commandName: 'search',
+								mode: 'view'
+							}) + '\n'
+						);
+					} else if (msg.type === 'rpc' && msg.method === 'clipboardReadHistory') {
+						proc.stdin.write(
+							JSON.stringify({
+								type: 'rpcReply',
+								id: msg.id,
+								result: { entries: [{ id: '1', text: 'hello world', timestamp: Date.now() }] }
+							}) + '\n'
+						);
+					} else if (msg.type === 'render') {
+						rendered.set(msg.sessionId, msg.view);
+						if (
+							rendered.get('clip-1')?.sections?.[0]?.items?.length === 1 &&
+							rendered.has('files-1')
+						) {
+							clearTimeout(timer);
+							proc.stdin.write(JSON.stringify({ type: 'shutdown' }) + '\n');
+							resolve();
+						}
 					}
 				}
-			}
+			});
+			proc.on('error', (err) => {
+				clearTimeout(timer);
+				reject(err);
+			});
 		});
-		proc.on('error', reject);
-	});
 
-	assert.equal(rendered.get('clip-1').type, 'list');
-	assert.equal(rendered.get('clip-1').navigationTitle, 'Clipboard History');
-	assert.equal(rendered.get('clip-1').sections[0].items[0].title, 'hello world');
-	assert.equal(rendered.get('files-1').type, 'list');
-	assert.equal(rendered.get('files-1').navigationTitle, 'Search Files');
+		assert.equal(rendered.get('clip-1').type, 'list');
+		assert.equal(rendered.get('clip-1').navigationTitle, 'Clipboard History');
+		assert.equal(rendered.get('clip-1').sections[0].items[0].title, 'hello world');
+		assert.equal(rendered.get('files-1').type, 'list');
+		assert.equal(rendered.get('files-1').navigationTitle, 'Search Files');
+	} finally {
+		try {
+			proc.stdin.end();
+		} catch {
+			// ignore
+		}
+		try {
+			proc.kill('SIGKILL');
+		} catch {
+			// ignore
+		}
+		if (tmpExtRoot) {
+			await fs.rm(tmpExtRoot, { recursive: true, force: true });
+		}
+	}
 });
 
 test('6. Node.js Raycast/Vicinae extension host renders React List + Detail + Action.Push over NDJSON', async () => {
@@ -333,53 +409,69 @@ module.exports.default = function Command() {
 		const proc = spawn('node', [hostPath], { stdio: ['pipe', 'pipe', 'pipe'] });
 
 		const renders = [];
-		await new Promise((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error('Extension host test timed out')), 5000);
-			let buf = '';
-			proc.stdout.on('data', (chunk) => {
-				buf += chunk.toString();
-				const lines = buf.split('\n');
-				buf = lines.pop() || '';
-				for (const line of lines) {
-					if (!line.trim()) continue;
-					const msg = JSON.parse(line);
-					if (msg.type === 'ready') {
-						proc.stdin.write(
-							JSON.stringify({
-								type: 'run',
-								sessionId: 'test-1',
-								extensionId: 'fixture-ext',
-								extensionName: 'fixture-ext',
-								extensionDir: tmpDir,
-								commandFile: path.join(tmpDir, 'cmd.js'),
-								commandName: 'cmd',
-								mode: 'view'
-							}) + '\n'
-						);
-					} else if (msg.type === 'render') {
-						renders.push(msg.view);
-						if (renders.length === 1) {
-							const bumpId = msg.view.sections[0].items[0].actions.items[0].handlerId;
+		try {
+			await new Promise((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error('Extension host test timed out')), 5000);
+				let buf = '';
+				proc.stdout.on('data', (chunk) => {
+					buf += chunk.toString();
+					const lines = buf.split('\n');
+					buf = lines.pop() || '';
+					for (const line of lines) {
+						if (!line.trim()) continue;
+						const msg = JSON.parse(line);
+						if (msg.type === 'ready') {
 							proc.stdin.write(
-								JSON.stringify({ type: 'event', sessionId: 'test-1', handlerId: bumpId, args: [] }) +
-									'\n'
+								JSON.stringify({
+									type: 'run',
+									sessionId: 'test-1',
+									extensionId: 'fixture-ext',
+									extensionName: 'fixture-ext',
+									extensionDir: tmpDir,
+									commandFile: path.join(tmpDir, 'cmd.js'),
+									commandName: 'cmd',
+									mode: 'view'
+								}) + '\n'
 							);
-						} else if (renders.length === 2) {
-							const pushId = msg.view.sections[0].items[0].actions.items[1].handlerId;
-							proc.stdin.write(
-								JSON.stringify({ type: 'event', sessionId: 'test-1', handlerId: pushId, args: [] }) +
-									'\n'
-							);
-						} else if (renders.length === 3) {
-							clearTimeout(timer);
-							proc.stdin.write(JSON.stringify({ type: 'shutdown' }) + '\n');
-							resolve();
+						} else if (msg.type === 'render') {
+							renders.push(msg.view);
+							if (renders.length === 1) {
+								const bumpId = msg.view.sections[0].items[0].actions.items[0].handlerId;
+								proc.stdin.write(
+									JSON.stringify({ type: 'event', sessionId: 'test-1', handlerId: bumpId, args: [] }) +
+										'\n'
+								);
+							} else if (renders.length === 2) {
+								const pushId = msg.view.sections[0].items[0].actions.items[1].handlerId;
+								proc.stdin.write(
+									JSON.stringify({ type: 'event', sessionId: 'test-1', handlerId: pushId, args: [] }) +
+										'\n'
+								);
+							} else if (renders.length === 3) {
+								clearTimeout(timer);
+								proc.stdin.write(JSON.stringify({ type: 'shutdown' }) + '\n');
+								resolve();
+							}
 						}
 					}
-				}
+				});
+				proc.on('error', (err) => {
+					clearTimeout(timer);
+					reject(err);
+				});
 			});
-			proc.on('error', reject);
-		});
+		} finally {
+			try {
+				proc.stdin.end();
+			} catch {
+				// ignore
+			}
+			try {
+				proc.kill('SIGKILL');
+			} catch {
+				// ignore
+			}
+		}
 
 		assert.equal(renders[0].type, 'list');
 		assert.equal(renders[0].navigationTitle, 'Hello #0');

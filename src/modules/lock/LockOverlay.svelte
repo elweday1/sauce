@@ -16,7 +16,6 @@
 		getA11yStore,
 		MatIcon,
 		type A11ySettingsState,
-		type AuthScreenGlassContext,
 		type AuthScreenMonitor
 	} from '#ui';
 	import { getMonitorKey, lockController } from './controller.svelte.ts';

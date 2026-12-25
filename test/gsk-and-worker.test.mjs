@@ -18,7 +18,6 @@ const root = path.resolve(__dirname, '..');
 test('1. Migrated #ui and module chart/ring Svelte files have zero Cairo or <drawingarea> references', () => {
 	const uiMigrated = [
 		'src/ui/components/MiniMetricChart.svelte',
-		'src/ui/components/RadialGauge.svelte',
 		'src/ui/components/GpuBarChart.svelte',
 		'src/ui/components/GpuLineChart.svelte'
 	];
@@ -359,7 +358,7 @@ export function createWorkerService(ctx) {
 	}
 });
 
-test('4. Compiled software-depot and launcher workers run inside sauce-core daemon', async () => {
+test('4. Compiled launcher worker runs inside sauce-core daemon', async () => {
 	const distDir = path.join(root, 'dist');
 	const coreScriptPath = path.join(distDir, 'sauce-core.mjs');
 	const launcherWorkerEntry = resolveModuleWorkerEntry(
@@ -367,24 +366,12 @@ test('4. Compiled software-depot and launcher workers run inside sauce-core daem
 		path.join(root, 'src', 'modules', 'launcher'),
 		distDir
 	);
-	const depotWorkerEntry = resolveModuleWorkerEntry(
-		'software-depot',
-		path.join(root, 'src', 'modules', 'software-depot'),
-		distDir
-	);
 
 	assert.equal(launcherWorkerEntry, path.join(distDir, 'modules', 'launcher', 'worker.mjs'));
-	assert.equal(depotWorkerEntry, path.join(distDir, 'modules', 'software-depot', 'worker.mjs'));
 
 	const workerHost = new SauceCoreWorkerHost({ distDir, coreScriptPath });
 	try {
 		assert.equal(await workerHost.loadModule('launcher', launcherWorkerEntry), true);
-		assert.equal(await workerHost.loadModule('software-depot', depotWorkerEntry), true);
-
-		const depotState = await workerHost.call('software-depot', 'getState');
-		assert.equal(typeof depotState, 'object');
-		assert.ok(Array.isArray(depotState.updates));
-		assert.ok(Array.isArray(depotState.logs));
 
 		await workerHost.call('launcher', 'setAppCatalog', [
 			{ id: 'org.mozilla.firefox', name: 'Firefox', executable: 'firefox', description: 'Web Browser' },

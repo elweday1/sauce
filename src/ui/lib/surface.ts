@@ -2,7 +2,6 @@ import {
 	bindProp,
 	copyToClipboard,
 	createSessionLock,
-	getApp,
 	getGI,
 	getMonitors,
 	glist,
@@ -340,16 +339,17 @@ export function attachFontPreviewFactory(widget: any): void {
 	const Pango = getGI('Pango', '1.0');
 	if (!Gtk?.SignalListItemFactory || !Gtk?.Label) return;
 	try {
+		const scope = new SignalScope();
 		const makeFactory = () => {
 			const factory = new Gtk.SignalListItemFactory();
-			factory.connect('setup', (_f: any, listItem: any) => {
+			scope.connect(factory, 'setup', (_f: any, listItem: any) => {
 				const lbl = new Gtk.Label({ xalign: 0 });
 				if (Pango?.EllipsizeMode?.END !== undefined) {
 					lbl.set_ellipsize(Pango.EllipsizeMode.END);
 				}
 				listItem.set_child(lbl);
 			});
-			factory.connect('bind', (_f: any, listItem: any) => {
+			scope.connect(factory, 'bind', (_f: any, listItem: any) => {
 				const lbl = listItem.get_child();
 				const item = listItem.get_item();
 				const text = String(item?.get_string?.() ?? '');
@@ -360,6 +360,7 @@ export function attachFontPreviewFactory(widget: any): void {
 		};
 		widget.set_factory?.(makeFactory());
 		widget.set_list_factory?.(makeFactory());
+		scope.connect(widget, 'destroy', () => scope.dispose());
 	} catch {
 		// fallback to default factory
 	}

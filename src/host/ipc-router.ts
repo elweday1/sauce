@@ -1274,6 +1274,7 @@ export class HostIpcRouter {
 					result = await Promise.race([
 						promise,
 						new Promise<never>((_, reject) => {
+							// sauce-lint-allow core/no-raw-js-timers: IPC handler timeout tracked in timer and cleared in finally()
 							timer = setTimeout(() => {
 								timer = null;
 								reject(

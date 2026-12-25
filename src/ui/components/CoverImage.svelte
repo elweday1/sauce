@@ -13,6 +13,7 @@
 	import { parseCssColor } from '../lib/canvas-text.ts';
 	import { createImageCancellable, paintPixbufToCairo } from '../lib/image.ts';
 	import { setup, SignalScope } from '../lib/surface.ts';
+	import { logUiError } from '../lib/log.ts';
 	import { desktopStyle } from '../lib/theme.ts';
 	import { requestThumbnail } from '../lib/thumbnail-cache.ts';
 
@@ -78,13 +79,12 @@
 	let loadedPixbuf: any = null;
 	let loadSeq = 0;
 	let activeCancellable: any = null;
-	let resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	const loadScope = new SignalScope();
+	let cancelResizeDebounce: (() => void) | null = null;
 
 	function cancelActiveLoad(): void {
-		if (resizeDebounceTimer !== null) {
-			clearTimeout(resizeDebounceTimer);
-			resizeDebounceTimer = null;
-		}
+		cancelResizeDebounce?.();
+		cancelResizeDebounce = null;
 		if (!activeCancellable) return;
 		const c = activeCancellable;
 		activeCancellable = null;
@@ -133,11 +133,11 @@
 			runAsyncLoad(srcPath, targetW, targetH, blurAmt);
 			return;
 		}
-		if (resizeDebounceTimer !== null) clearTimeout(resizeDebounceTimer);
-		resizeDebounceTimer = setTimeout(() => {
-			resizeDebounceTimer = null;
+		cancelResizeDebounce?.();
+		cancelResizeDebounce = loadScope.timeout(60, () => {
+			cancelResizeDebounce = null;
 			runAsyncLoad(srcPath, targetW, targetH, blurAmt);
-		}, 60);
+		});
 	}
 
 	function roundedRect(cr: any, x: number, y: number, w: number, h: number, r: number): void {
@@ -226,7 +226,7 @@
 
 			cr.restore();
 		} catch (err) {
-			console.error('[CoverImage] draw error:', err);
+			logUiError('CoverImage', 'draw error:', err);
 		}
 	}
 

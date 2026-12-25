@@ -17,6 +17,7 @@ import {
 	scaleDuration,
 	scaleSpringDt,
 	setWidgetChildOffset,
+	SignalScope,
 	springFromDurationBounce,
 	springPresets,
 	SpringValue,
@@ -37,6 +38,7 @@ import {
 	type WidgetAnimatorOptions
 } from '#gtk';
 import { unwrapWidgetHandle, type Unsubscribe, type WidgetHandle } from '../../gtk/renderer/w3c-events.js';
+import { logUiError } from './log.ts';
 
 export {
 	animateMount,
@@ -113,7 +115,7 @@ export function onFrame(
 			try {
 				keepGoing = Boolean(cb(dt, elapsed));
 			} catch (err) {
-				console.error('[#ui/motion] onFrame callback error:', err);
+				logUiError('#ui/motion', 'onFrame callback error:', err);
 				keepGoing = false;
 			}
 			if (!keepGoing) {
@@ -141,19 +143,23 @@ export function onFrame(
 	// Browser / headless timer fallback when widget tick callback isn't available
 	const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 	let prevMs = t0;
-	let timerId: ReturnType<typeof setTimeout> | number | null = null;
+	let rafId: number | null = null;
+	const fallbackScope = new SignalScope();
 
 	const scheduleNext = () => {
 		if (disposed) return;
 		if (typeof requestAnimationFrame === 'function') {
-			timerId = requestAnimationFrame(step);
+			rafId = requestAnimationFrame(step);
 		} else {
-			timerId = setTimeout(() => step(typeof performance !== 'undefined' ? performance.now() : Date.now()), 16);
+			fallbackScope.timeout(16, () => {
+				step(typeof performance !== 'undefined' ? performance.now() : Date.now());
+			});
 		}
 	};
 
 	const step = (nowMs: number) => {
 		if (disposed) return;
+		rafId = null;
 		const dt = Math.min(0.05, Math.max(0.001, (nowMs - prevMs) / 1000));
 		prevMs = nowMs;
 		const elapsed = Math.max(0, (nowMs - t0) / 1000);
@@ -167,6 +173,7 @@ export function onFrame(
 			scheduleNext();
 		} else {
 			disposed = true;
+			fallbackScope.dispose();
 		}
 	};
 
@@ -174,17 +181,14 @@ export function onFrame(
 	return () => {
 		if (disposed) return;
 		disposed = true;
-		if (timerId !== null) {
-			if (typeof cancelAnimationFrame === 'function' && typeof timerId === 'number') {
-				try {
-					cancelAnimationFrame(timerId);
-				} catch {
-					clearTimeout(timerId as any);
-				}
-			} else {
-				clearTimeout(timerId as any);
+		fallbackScope.dispose();
+		if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+			try {
+				cancelAnimationFrame(rafId);
+			} catch {
+				// ignore
 			}
-			timerId = null;
+			rafId = null;
 		}
 	};
 }
@@ -215,7 +219,7 @@ export function startTickLoop(
 		try {
 			keep = Boolean(cb(w, nowUs, clock));
 		} catch (err) {
-			console.error('[#ui/motion] startTickLoop callback error:', err);
+			logUiError('#ui/motion', 'startTickLoop callback error:', err);
 			keep = false;
 		}
 		if (!keep || disposed) {

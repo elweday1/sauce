@@ -19,11 +19,11 @@ const ZERO_TOLERANCE_RULES = Object.entries(CORE_RULE_META)
  * Lower these numbers as legacy sites are migrated; never raise them.
  */
 const RATCHET_BASELINES = {
-	'core/no-gobject-child-expando': 6,
-	'core/no-raw-glib-timers': 13,
-	'core/no-raw-js-timers': 83,
-	'core/no-unmanaged-connect': 4,
-	'core/no-console-or-print': 62
+	'core/no-gobject-child-expando': 0,
+	'core/no-raw-glib-timers': 0,
+	'core/no-raw-js-timers': 0,
+	'core/no-unmanaged-connect': 0,
+	'core/no-console-or-print': 0
 };
 
 test('core-invariants: zero-tolerance GTK4/GJS/Svelte 5 rules have 0 violations across core layers', async () => {

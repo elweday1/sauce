@@ -134,7 +134,7 @@
 		const out: Array<SubviewDef & { handle: ActiveModuleHandle }> = [];
 		for (const id of cfg.externalTabs) {
 			const handle = resolveHandle(id);
-			if (!hasSurface(handle, 'detail')) continue;
+			if (!handle || !hasSurface(handle, 'detail')) continue;
 			out.push({ id, label: handle.def.meta?.label ?? id, icon: handle.def.meta?.icon ?? 'widgets', handle });
 		}
 		return out;

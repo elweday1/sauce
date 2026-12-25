@@ -293,6 +293,7 @@ function createGjsSocketAdapter(): SocketAdapter {
 					}
 				};
 				if (opts?.timeoutMs !== undefined && opts.timeoutMs > 0) {
+					// sauce-lint-allow core/no-raw-glib-timers: socket connect timeout tracked in timerId and cleared via clearConnectTimer()
 					timerId = GLib.timeout_add(
 						GLib.PRIORITY_DEFAULT ?? 0,
 						Math.max(1, Math.round(opts.timeoutMs)),
@@ -483,6 +484,7 @@ function createNodeSocketAdapter(): SocketAdapter {
 				opts?.signal?.addEventListener('abort', onAbort, { once: true });
 
 				if (opts?.timeoutMs !== undefined && opts.timeoutMs > 0) {
+					// sauce-lint-allow core/no-raw-js-timers: Node socket connect timeout tracked in timer and cleared in cleanup()
 					timer = setTimeout(() => {
 						cleanup();
 						sock.destroy();

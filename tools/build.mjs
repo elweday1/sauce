@@ -965,7 +965,7 @@ export async function cmdBuild(rawArgs = []) {
 					const stageDir = path.join(distModulesDir, m.id);
 					const entry = path.join(stageDir, 'index.mjs');
 					if (!m.behaviorFileAbs || !fsSync.existsSync(entry)) continue;
-					let head = '';
+					let head;
 					try {
 						const fd = fsSync.openSync(entry, 'r');
 						const buf = Buffer.alloc(32);

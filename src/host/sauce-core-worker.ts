@@ -273,7 +273,8 @@ async function loadModule(
 			return new Promise<T>((resolve, reject) => {
 				const timer =
 					timeoutMs > 0
-						? setTimeout(() => {
+						? // sauce-lint-allow core/no-raw-js-timers: host RPC timeout tracked in pendingRpcs and cleared on reply/shutdown
+							setTimeout(() => {
 								pendingRpcs.delete(id);
 								reject(new Error(`Host RPC "${moduleId}.${method}" timed out after ${timeoutMs}ms`));
 							}, timeoutMs)

@@ -6,6 +6,7 @@
  * automatically recompiles and hot-reloads the running module without restarting the shell.
  */
 
+import { logHostWarn } from './env.ts';
 import { getHostPlatform } from './platform.ts';
 import {
 	createDefaultCompilerFs,
@@ -90,7 +91,7 @@ export function watchUserspaceModules(
 
 	const fs = opts.fs ?? createDefaultCompilerFs();
 	const debounceMs = typeof opts.debounceMs === 'number' && opts.debounceMs >= 0 ? opts.debounceMs : 250;
-	const warn = opts.onWarn ?? ((msg: string) => console.warn(msg));
+	const warn = opts.onWarn ?? ((msg: string) => logHostWarn('', msg));
 
 	let disposed = false;
 	const dirDisposers = new Map<string, () => void>();
@@ -230,6 +231,7 @@ export function watchUserspaceModules(
 		if (disposed || !moduleId || moduleId.startsWith('.')) return;
 		const prev = pendingTimers.get(moduleId);
 		if (prev) clearTimeout(prev);
+		// sauce-lint-allow core/no-raw-js-timers: reload debounce timer tracked in pendingTimers and cleared in dispose()
 		const timer = setTimeout(() => {
 			pendingTimers.delete(moduleId);
 			void triggerModuleReload(moduleId);
@@ -244,6 +246,7 @@ export function watchUserspaceModules(
 		if (queuedActions.get(moduleId) === 'reload') {
 			queuedActions.set(moduleId, 'remove');
 		}
+		// sauce-lint-allow core/no-raw-js-timers: removal debounce timer tracked in pendingTimers and cleared in dispose()
 		const timer = setTimeout(() => {
 			pendingTimers.delete(moduleId);
 			void triggerModuleRemoval(moduleId);

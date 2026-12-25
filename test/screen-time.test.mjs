@@ -87,6 +87,7 @@ async function loadScreenTimeBundle() {
 						contents: `
 							import { JsonStore as RealJsonStore } from './src/gtk/storage/index.ts';
 							export { getStateDir, getConfigDir, getDataDir, getCacheDir } from './src/gtk/storage/index.ts';
+							export { SignalScope } from './src/gtk/runtime/signal-scope.ts';
 							export class JsonStore extends RealJsonStore {
 								constructor(opts) {
 									super({

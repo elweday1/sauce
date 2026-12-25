@@ -512,7 +512,7 @@
 			{ value: 'all', label: 'All displays' }
 		];
 		const seen = new Set(['focused', 'all']);
-		const wm = host.getCapabilityOptional?.<{ outputs?: Array<{ name?: string }> }>('compositor');
+		const wm = host.registry.useOptional<{ outputs?: Array<{ name?: string }> }>('compositor');
 		for (const out of wm?.outputs ?? []) {
 			if (out?.name && !seen.has(out.name)) {
 				seen.add(out.name);
@@ -596,6 +596,7 @@
 							<button
 								class={['layers-preview-full-pill', { selected: isSelected, modified: fl.hasOverride, dimmed }]}
 								focusable
+								aria-label={fl.meta.label}
 								tooltip={`${fl.meta.label} (${planeLabel(fl.spec.layer)} · ${formatLayerAnchor(fl.spec.anchor)})`}
 								onclick={() => (expandedId = fl.id)}
 							>
@@ -654,6 +655,7 @@
 				<button
 					class={['shell-chip sm', { on: planeFilter === chip.id }]}
 					focusable
+					aria-label={chip.label}
 					aria-pressed={planeFilter === chip.id}
 					onclick={() => (planeFilter = chip.id as typeof planeFilter)}
 				>
@@ -730,7 +732,12 @@
 											<box hexpand />
 										{/if}
 										{#if cur.meta.relatedPage && onNavigate}
-											<button class="shell-chip sm" focusable onclick={() => onNavigate(cur.meta.relatedPage!)}>
+											<button
+												class="shell-chip sm"
+												focusable
+												aria-label="Module Settings"
+												onclick={() => onNavigate(cur.meta.relatedPage!)}
+											>
 												<label label="Module Settings" />
 											</button>
 										{/if}
@@ -768,7 +775,7 @@
 													min={0}
 													max={15000}
 													step={250}
-													ariaLabel="Auto-dismiss timeout"
+													label="Auto-dismiss timeout"
 													onchange={(val: number) => setLayerOverride(cur.id, { timeoutMs: Math.round(val) })}
 												/>
 											</box>
@@ -803,6 +810,7 @@
 												<button
 													class={['shell-chip sm', { on: isFullWidth(cur.spec.anchor) }]}
 													focusable
+													aria-label="Stretch wide"
 													onclick={() => toggleAnchorMode(cur, 'full-x')}
 												>
 													<label label="Wide" />
@@ -810,6 +818,7 @@
 												<button
 													class={['shell-chip sm', { on: isFullHeight(cur.spec.anchor) }]}
 													focusable
+													aria-label="Stretch tall"
 													onclick={() => toggleAnchorMode(cur, 'full-y')}
 												>
 													<label label="Tall" />
@@ -817,6 +826,7 @@
 												<button
 													class={['shell-chip sm', { on: isFullscreen(cur.spec.anchor) }]}
 													focusable
+													aria-label="Fullscreen"
 													onclick={() => toggleAnchorMode(cur, 'fullscreen')}
 												>
 													<label label="Full" />
@@ -836,7 +846,7 @@
 																min={0}
 																max={160}
 																step={2}
-																ariaLabel={mf.label}
+																label={mf.label}
 																onchange={(val: number) => mf.apply(Math.round(val))}
 															/>
 														</box>
@@ -863,7 +873,7 @@
 																min={0}
 																max={160}
 																step={2}
-																ariaLabel="Reserved space"
+																label="Reserved space"
 																onchange={(val: number) => setLayerOverride(cur.id, { exclusivity: Math.round(val) })}
 															/>
 														</box>
@@ -895,7 +905,7 @@
 														min={24}
 														max={120}
 														step={2}
-														ariaLabel="Layer thickness"
+														label="Layer thickness"
 														onchange={(val: number) => setLayerOverride(cur.id, { outerSize: Math.round(val) })}
 													/>
 												</box>
@@ -911,7 +921,7 @@
 														min={wRange.min}
 														max={wRange.max}
 														step={wRange.step ?? 10}
-														ariaLabel="Layer width"
+														label="Layer width"
 														onchange={(val: number) => setLayerOverride(cur.id, { width: Math.round(val) })}
 													/>
 												</box>
@@ -927,7 +937,7 @@
 														min={hRange.min}
 														max={hRange.max}
 														step={hRange.step ?? 20}
-														ariaLabel="Layer height"
+														label="Layer height"
 														onchange={(val: number) => setLayerOverride(cur.id, { height: Math.round(val) })}
 													/>
 												</box>
@@ -959,7 +969,7 @@
 													min={0}
 													max={600}
 													step={20}
-													ariaLabel="Transition duration"
+													label="Transition duration"
 													onchange={(val: number) => setLayerOverride(cur.id, { durationMs: Math.round(val) })}
 												/>
 											</box>
@@ -976,7 +986,7 @@
 													min={0}
 													max={15000}
 													step={250}
-													ariaLabel="Auto-dismiss timeout"
+													label="Auto-dismiss timeout"
 													onchange={(val: number) => setLayerOverride(cur.id, { timeoutMs: Math.round(val) })}
 												/>
 											</box>

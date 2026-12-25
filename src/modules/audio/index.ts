@@ -22,7 +22,7 @@ import {
 } from '#host';
 import { pipewireModule } from './pipewire-provider.svelte.ts';
 import { getStreamMediaBinding, startStreamMediaTracker } from './stream-media-tracker.svelte.ts';
-import { audioInputModule } from './input/index.ts';
+import { audioInputModule } from './input/audio-input.ts';
 import { classifyDevice, registerGlance } from '#ui';
 
 export interface ResolvedAppIcon {

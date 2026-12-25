@@ -1,4 +1,4 @@
-/* global window, document, navigator, HTMLMediaElement, MediaStream, MediaStreamTrack, MutationObserver, URL, location, fetch, AbortController, EventTarget, Event */
+/* global window, document, navigator, HTMLMediaElement, MediaSession, MediaStream, MediaStreamTrack, MutationObserver, URL, location, fetch, AbortController, EventTarget, Event */
 
 (() => {
   const PAGE_HOOK_VERSION = 4;

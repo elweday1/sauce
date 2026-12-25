@@ -19,12 +19,6 @@ async function loadTestBundle() {
 					resolveThemeAxes
 				} from './src/host/theme-compiler.ts';
 				export { HostCssLoader, HOST_CSS_PRIORITY } from './src/host/css-loader.ts';
-				export {
-					DevHudProfiler,
-					computeFrameStats,
-					parseStatmRssMb,
-					parseProcStatTicks
-				} from './src/modules/dev-hud/profiler.svelte.ts';
 			`,
 			resolveDir: root,
 			loader: 'ts',
@@ -164,82 +158,4 @@ test('compileThemeManifestLayers splits :root tokens from structural rules and s
 	assert.ok(
 		appliedPriority.get('theme:manifest:structure') < appliedPriority.get('theme:manifest:vars')
 	);
-});
-
-test('DevHudProfiler computes frame stats, parses /proc files, tracks live bus events, and stays 0 Hz when closed', async () => {
-	const emptyStats = mod.computeFrameStats([]);
-	assert.equal(emptyStats.fps, 0);
-	assert.equal(emptyStats.jankCount, 0);
-
-	const stats = mod.computeFrameStats([10, 10, 25, 10]);
-	assert.equal(stats.avgMs, 13.8);
-	assert.equal(stats.maxMs, 25);
-	assert.equal(stats.jankCount, 1);
-	assert.ok(stats.fps >= 70 && stats.fps <= 75);
-
-	assert.equal(mod.parseStatmRssMb('102400 25600 4096 0 0 0 0', 4096), 100);
-	assert.equal(mod.parseProcStatTicks('123 (gjs) S 1 1 1 0 -1 4194304 0 0 0 0 50 10 0 0'), 60);
-
-	let nowMs = 1_000_000;
-	const listeners = new Map();
-	const mockCtx = {
-		id: 'dev-hud',
-		on(topic, fn) {
-			let set = listeners.get(topic);
-			if (!set) {
-				set = new Set();
-				listeners.set(topic, set);
-			}
-			// Simulate synchronous retained replay for wm:windows (must NOT be counted as live emission)
-			if (topic === 'wm:windows') {
-				fn({ windows: [] }, { onUpdate: () => () => {} });
-			}
-			set.add(fn);
-			return () => {
-				set.delete(fn);
-				if (set.size === 0) listeners.delete(topic);
-			};
-		}
-	};
-
-	const profiler = new mod.DevHudProfiler(mockCtx, { nowFn: () => nowMs });
-	try {
-		// Closed -> 0 Hz: no listeners, frame/event recording ignored
-		profiler.recordFrame(16);
-		profiler.recordEvent('wm:windows');
-		assert.equal(profiler.open, false);
-		assert.equal(profiler.frameTimesMs.length, 0);
-		assert.equal(listeners.size, 0);
-
-		profiler.show();
-		assert.equal(profiler.open, true);
-		assert.ok(listeners.size > 0);
-		await profiler.sampleProc();
-		assert.equal(profiler.rssMb, 100);
-		// Synchronous replay of wm:windows during subscribe should not pollute initial window
-		assert.equal(profiler.eventsPerSec, 0);
-
-		// Emit live events over 2 seconds
-		const wmListeners = listeners.get('wm:windows');
-		const mediaListeners = listeners.get('media:updated');
-		for (const fn of wmListeners) fn({ windows: [1] });
-		for (const fn of wmListeners) fn({ windows: [2] });
-		for (const fn of mediaListeners) fn({});
-		profiler.recordFrame(8.3);
-		profiler.recordFrame(24.5);
-
-		nowMs += 2000;
-		profiler.flushWindow(nowMs);
-		assert.equal(profiler.eventsPerSec, 1.5);
-		assert.equal(profiler.topTopics[0]?.topic, 'wm:windows');
-		assert.equal(profiler.topTopics[0]?.count, 2);
-		assert.equal(profiler.frameStats.jankCount, 1);
-
-		// Hide returns cleanly to 0 Hz with all event listeners detached
-		profiler.hide();
-		assert.equal(profiler.open, false);
-		assert.equal(listeners.size, 0);
-	} finally {
-		profiler.stop();
-	}
 });

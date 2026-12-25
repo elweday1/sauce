@@ -403,7 +403,7 @@
 
 						{#if item.iconKind !== 'desktop'}
 							<box class="radial-icon-grid" orientation="vertical" spacing={4}>
-								{#each iconRows as row}
+								{#each iconRows as row, rowIdx (rowIdx)}
 									<box orientation="horizontal" spacing={4}>
 										{#each row as iconName (iconName)}
 											<button

@@ -175,11 +175,15 @@ function createMockCtx(config = {}) {
 			if (set) {
 				for (const fn of [...set]) fn(payload, { id: 'ev', disposed: false, dispose() {} });
 			}
-			return {
+			const handle = {
 				id: `ev-${emitted.length}`,
 				disposed: false,
-				emit() {},
-				dispose() {},
+				emit(nextPayload) {
+					emitted.push({ event, payload: nextPayload });
+				},
+				dispose() {
+					handle.disposed = true;
+				},
 				onUpdate() {
 					return () => {};
 				},
@@ -187,6 +191,7 @@ function createMockCtx(config = {}) {
 					return () => {};
 				}
 			};
+			return handle;
 		},
 		register(topic, opts = {}) {
 			return (payload) => ctx.emit(topic, { ...opts, ...payload });
@@ -705,13 +710,17 @@ test('BrowserBridgeProvider: NDJSON subscribe, multiplexed RPCs, alerts, call DN
 		[{ active: true, source: 'browser-call' }]
 	);
 
-	// Live download progress -> toast meter -> completion preview card
+	// Live download progress -> active preview card -> completion preview card
 	srv.broadcast({
 		type: 'downloads_updated',
 		downloads: [makeDownload({ id: 42, basename: 'report.pdf', filename: '/tmp/report.pdf', progress: 0.4 })]
 	});
 	await waitFor(() => provider.activeDownloads.length === 1);
-	assert.ok(mock.emitted.some((e) => e.event === 'toast' && e.payload.kind === 'meter'));
+	assert.ok(
+		mock.emitted.some(
+			(e) => e.event === 'preview' && e.payload.source === 'browser-download' && e.payload.status === 'active'
+		)
+	);
 
 	srv.broadcast({
 		type: 'downloads_updated',
@@ -727,7 +736,9 @@ test('BrowserBridgeProvider: NDJSON subscribe, multiplexed RPCs, alerts, call DN
 		]
 	});
 	await waitFor(() => provider.activeDownloads.length === 0);
-	const previewEv = mock.emitted.find((e) => e.event === 'preview');
+	const previewEv = mock.emitted.find(
+		(e) => e.event === 'preview' && e.payload.title === 'Download Complete'
+	);
 	assert.ok(previewEv);
 	assert.equal(previewEv.payload.source, 'browser-download');
 	assert.equal(previewEv.payload.title, 'Download Complete');
@@ -1937,8 +1948,10 @@ test('browser launcher provider handles apps:, share:, protocol URIs, and window
 		await protoResults[0].activate();
 		assert.equal(launchedCalls[1][0], 'openProtocolUri');
 
-		// Built-in browser sub-scopes like `t:` must not emit web apps
-		assert.deepEqual(launcherProvider.search('t:mail'), []);
+		// Built-in browser sub-scopes like `t:` must not emit web apps (tabs only)
+		const tabScopeResults = launcherProvider.search('t:mail');
+		assert.equal(tabScopeResults.some((r) => r.id.startsWith('browser-app:')), false);
+		assert.ok(tabScopeResults.some((r) => r.id === 'browser-tab:77'));
 		assert.equal(closedCount, 0);
 
 		const pinnedIds = [];
@@ -1959,20 +1972,20 @@ test('browser launcher provider handles apps:, share:, protocol URIs, and window
 			assert.deepEqual(launchedCalls[launchedCalls.length - 1], ['tabAction', 77, 'mute_toggle']);
 
 			const menu = mod.collectWindowMenuItems({ id: 77, appId: 'helium', title: tab.title });
+			const flatMenu = menu.flatMap((i) => (Array.isArray(i.iconRow) ? [i, ...i.iconRow] : [i]));
 			for (const [id, action] of [
 				['page-back', 'back'],
 				['page-forward', 'forward'],
 				['page-reload', 'reload'],
-				['page-mute', 'mute_toggle'],
-				['page-duplicate', 'duplicate'],
 				['page-bookmark', 'bookmark'],
 				['page-toggle-chrome', 'toggle_chrome']
 			]) {
-				const item = menu.find((i) => i.id === id);
+				const item = flatMenu.find((i) => i.id === id);
 				assert.ok(item, `missing page menu item ${id}`);
 				item.action();
 				assert.deepEqual(launchedCalls[launchedCalls.length - 1], ['tabAction', 77, action]);
 			}
+			assert.ok(flatMenu.some((i) => i.id === 'page-copy-url'));
 
 			const scItem = menu.find((i) => i.id === 'webapp-shortcut-0');
 			assert.ok(scItem && scItem.label === 'Compose Message');

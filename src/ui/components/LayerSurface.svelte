@@ -11,8 +11,8 @@
 	 * - Publishes resolved geometry via `setEdgeStripGeometry(geometryScope, ...)` so popups
 	 *   and anchored children stay synced live when the user moves/resizes the layer in Settings.
 	 */
-	import { untrack, type Snippet } from 'svelte';
-	import { setup } from '../lib/surface.ts';
+	import { onDestroy, untrack, type Snippet } from 'svelte';
+	import { setup, SignalScope } from '../lib/surface.ts';
 	import {
 		applyEmptyInputRegion,
 		applyRectsInputRegion,
@@ -70,7 +70,7 @@
 		id: string;
 		namespace: string;
 		title?: string;
-		windowClass?: string | string[] | Record<string, boolean>;
+		windowClass?: string | Record<string, boolean> | ReadonlyArray<string | Record<string, boolean> | false | null | undefined>;
 		monitor?: any;
 		visible?: boolean;
 		decorated?: boolean;
@@ -155,7 +155,8 @@
 	});
 
 	let winRef: any = null;
-	let syncTimer: ReturnType<typeof setInterval> | null = null;
+	const syncScope = new SignalScope();
+	let cancelSyncTimer: (() => void) | null = null;
 	let lastInputSig = '';
 
 	function syncInputRegion(): void {
@@ -201,21 +202,27 @@
 	}
 
 	function stopInputSyncTimer(): void {
-		if (syncTimer !== null) {
-			clearInterval(syncTimer);
-			syncTimer = null;
-		}
+		cancelSyncTimer?.();
+		cancelSyncTimer = null;
 	}
 
 	function updateInputSyncTimer(shouldPoll: boolean): void {
 		if (shouldPoll && winRef) {
-			if (syncTimer === null) {
-				syncTimer = setInterval(syncInputRegion, INPUT_SYNC_INTERVAL_MS);
+			if (cancelSyncTimer === null) {
+				cancelSyncTimer = syncScope.timeout(INPUT_SYNC_INTERVAL_MS, () => {
+					syncInputRegion();
+					return true;
+				});
 			}
 		} else {
 			stopInputSyncTimer();
 		}
 	}
+
+	onDestroy(() => {
+		stopInputSyncTimer();
+		syncScope.dispose();
+	});
 
 	const attachWindow = setup((win: any) => {
 		winRef = win;

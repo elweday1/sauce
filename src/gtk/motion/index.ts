@@ -12,6 +12,7 @@ import { createSubscriber } from 'svelte/reactivity';
 import { getGI } from '../runtime/gi.js';
 import { connectManaged, safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { desktopStyle } from '../reactivity/desktop.js';
+import { setOrigPopoverMethod } from '../renderer/disposers.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import { getRefreshRateDt } from './animator.js';
 
@@ -23,6 +24,7 @@ const raf: RafFn = (cb) => {
 	if (typeof g.requestAnimationFrame === 'function') {
 		return g.requestAnimationFrame(cb);
 	}
+	// sauce-lint-allow core/no-raw-js-timers: headless requestAnimationFrame fallback paired with caf() clearTimeout
 	return setTimeout(() => cb(performance.now()), 16) as unknown as number;
 };
 
@@ -717,19 +719,19 @@ export function animatePopover(
 
 		function patchPopoverMethods(onPopup: () => void, onPopdown: () => void) {
 			if (origPopup) {
-				widget.__svelteOrigPopup = origPopup;
+				setOrigPopoverMethod(widget, 'popup', origPopup);
 				widget.popup = onPopup;
 				scope.add(() => {
 					widget.popup = origPopup;
-					delete widget.__svelteOrigPopup;
+					setOrigPopoverMethod(widget, 'popup', undefined);
 				});
 			}
 			if (origPopdown) {
-				widget.__svelteOrigPopdown = origPopdown;
+				setOrigPopoverMethod(widget, 'popdown', origPopdown);
 				widget.popdown = onPopdown;
 				scope.add(() => {
 					widget.popdown = origPopdown;
-					delete widget.__svelteOrigPopdown;
+					setOrigPopoverMethod(widget, 'popdown', undefined);
 				});
 			}
 		}

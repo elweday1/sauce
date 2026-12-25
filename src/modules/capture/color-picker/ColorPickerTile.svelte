@@ -9,7 +9,7 @@
 		normalizeHex,
 		pickScreenColor,
 		type ColorPickerModuleConfig
-	} from './index.ts';
+	} from './color-picker.ts';
 
 	let {
 		span = 4,

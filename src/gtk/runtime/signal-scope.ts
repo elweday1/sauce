@@ -6,6 +6,7 @@
  */
 
 import { getGI } from './gi.js';
+import { logGtkError } from './log.js';
 
 /**
  * Safely removes a GLib main-loop source ID only if it still exists on the default MainContext,
@@ -144,12 +145,7 @@ export class SignalScope {
 			}
 			return;
 		}
-		const g = globalThis as Record<string, any>;
-		if (typeof g.logError === 'function') {
-			g.logError(err, '[SignalScope] Callback error');
-		} else {
-			console.error('[SignalScope] Callback error:', err);
-		}
+		logGtkError('SignalScope', 'Callback error:', err);
 	}
 
 	/** Whether this scope has already been disposed. */

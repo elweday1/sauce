@@ -1077,7 +1077,7 @@
 	</box>
 {/snippet}
 
-{#snippet wifiEmptyCard(icon: string, title: string, subtitle: string, actions?: Snippet, opts?: { valign?: string; vexpand?: boolean; maxWidthChars?: number })}
+{#snippet wifiEmptyCard(icon: string, title: string, subtitle: string, actions?: Snippet, opts?: { valign?: 'fill' | 'start' | 'center' | 'end' | 'baseline'; vexpand?: boolean; maxWidthChars?: number })}
 	<box
 		class="shell-card wifi-empty-state"
 		orientation="vertical"

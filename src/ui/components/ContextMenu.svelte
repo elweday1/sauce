@@ -18,6 +18,7 @@
 	import { tick } from 'svelte';
 	import { collectFocusableChildren, rovingTabIndex } from '../lib/a11y.ts';
 	import { listenKeyPress, setup, SignalScope } from '../lib/surface.ts';
+	import { logUiWarn } from '../lib/log.ts';
 	import MatIcon from './Icon.svelte';
 	import type { ContextMenuApi, ContextMenuItem } from '../lib/types.ts';
 
@@ -60,7 +61,7 @@
 					try {
 						pop.popup?.();
 					} catch (err) {
-						console.warn('[ContextMenu] pop.popup() failed:', err);
+						logUiWarn('ContextMenu', 'pop.popup() failed:', err);
 					}
 				}
 			});

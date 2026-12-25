@@ -1401,7 +1401,7 @@ popover.shell-popover switch > slider, .shell-card switch > slider {
 	min-height: 18px;
 	margin: 2px;
 	border-radius: var(--shell-radius-chip);
-	background-color: #ffffff;
+	background-color: var(--shell-on-primary);
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 
@@ -1853,7 +1853,7 @@ button.shell-glance-pill:active {
 	margin-right: -3px;
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-danger);
-	color: #ffffff;
+	color: var(--shell-on-danger);
 	font-size: 8px;
 	font-weight: 700;
 }

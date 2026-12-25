@@ -15,6 +15,7 @@ import {
 	getNodeBuiltin,
 	getUserConfigDir,
 	getUserDataDir,
+	logHostWarn,
 	readTextFileSync,
 	toFileUrl
 } from './env.ts';
@@ -331,7 +332,7 @@ export class ModuleLoader {
 		this.importer = options.importer ?? dynamicImport;
 		this.beforeExternalImport = options.beforeExternalImport;
 		this.compileExternalModule = options.compileExternalModule;
-		this.onWarn = options.onWarn ?? ((msg) => console.warn(`[shell-host] ${msg}`));
+		this.onWarn = options.onWarn ?? ((msg) => logHostWarn('shell-host', msg));
 	}
 
 	registerModule(

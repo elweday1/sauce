@@ -635,6 +635,7 @@ export function watchHostPath(
 			clearTimer();
 			if (GLib && typeof GLib.timeout_add === 'function') {
 				timerIsGlib = true;
+				// sauce-lint-allow core/no-raw-glib-timers: file-monitor debounce timer tracked in timerId and cleared in clearTimer() on dispose
 				timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, debounceMs, () => {
 					timerId = null;
 					timerIsGlib = false;
@@ -644,6 +645,7 @@ export function watchHostPath(
 				return;
 			}
 			timerIsGlib = false;
+			// sauce-lint-allow core/no-raw-js-timers: Node file-monitor debounce timer tracked in timerId and cleared in clearTimer() on dispose
 			const t = setTimeout(() => {
 				timerId = null;
 				if (!disposed) onChange(ev);
@@ -689,5 +691,53 @@ export function watchHostPath(
 		};
 	} catch {
 		return null;
+	}
+}
+
+/**
+ * Structured host logger helpers for Layer-1 (`src/host`).
+ *
+ * Routes errors through GJS `globalThis.logError` when available (preserving GError
+ * stack traces in journald) and falls back cleanly to `console.*` in Node.js / test runs.
+ */
+export function logHostError(tag: string, message: string, err?: unknown): void {
+	const prefix = tag ? `[${tag}] ${message}` : message;
+	const g = globalThis as Record<string, unknown>;
+	if (err !== undefined && typeof g.logError === 'function') {
+		try {
+			(g.logError as (error: unknown, msg: string) => void)(err, prefix);
+			return;
+		} catch {
+			// Fall back to console.error if logError rejects the payload
+		}
+	}
+	if (err !== undefined) {
+		// sauce-lint-allow core/no-console-or-print: Layer-1 structured host logger sink
+		console.error(prefix, err);
+	} else {
+		// sauce-lint-allow core/no-console-or-print: Layer-1 structured host logger sink
+		console.error(prefix);
+	}
+}
+
+export function logHostWarn(tag: string, message: string, detail?: unknown): void {
+	const prefix = tag ? `[${tag}] ${message}` : message;
+	if (detail !== undefined) {
+		// sauce-lint-allow core/no-console-or-print: Layer-1 structured host logger sink
+		console.warn(prefix, detail);
+	} else {
+		// sauce-lint-allow core/no-console-or-print: Layer-1 structured host logger sink
+		console.warn(prefix);
+	}
+}
+
+export function logHostInfo(tag: string, message: string, ...args: unknown[]): void {
+	const prefix = tag ? `[${tag}] ${message}` : message;
+	if (args.length > 0) {
+		// sauce-lint-allow core/no-console-or-print: Layer-1 structured host logger sink
+		console.log(prefix, ...args);
+	} else {
+		// sauce-lint-allow core/no-console-or-print: Layer-1 structured host logger sink
+		console.log(prefix);
 	}
 }

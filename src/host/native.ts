@@ -328,11 +328,13 @@ function terminateSubprocessGracefully(
 	};
 
 	if (typeof GLib?.timeout_add === 'function') {
+		// sauce-lint-allow core/no-raw-glib-timers: process SIGKILL escalation timer returned with cancelEscalation disposer
 		timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, graceMs, () => {
 			escalate();
 			return GLib.SOURCE_REMOVE ?? false;
 		});
 	} else {
+		// sauce-lint-allow core/no-raw-js-timers: Node process SIGKILL escalation timer returned with cancelEscalation disposer
 		fallbackTimer = setTimeout(escalate, graceMs);
 	}
 
@@ -412,6 +414,7 @@ function bridgeLegacyCancellable(cancellable: any): {
 				const id = sigId;
 				sigId = null;
 				if (inCancelCallback) {
+					// sauce-lint-allow core/no-raw-js-timers: one-shot 0ms defer avoids g_cancellable_disconnect deadlock
 					setTimeout(() => {
 						try {
 							cancellable.disconnect?.(id);
@@ -655,6 +658,7 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 			// ignore
 		}
 		clearInstanceKillTimer(targetInst);
+		// sauce-lint-allow core/no-raw-js-timers: daemon SIGKILL escalation timer tracked on targetInst.killTimer and cleared in clearInstanceKillTimer()
 		targetInst.killTimer = setTimeout(() => {
 			targetInst.killTimer = null;
 			if (!targetInst.exited) {
@@ -685,6 +689,7 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 				void targetInst.child.closeStdin().catch(() => {});
 				terminateChild(targetInst);
 			};
+			// sauce-lint-allow core/no-raw-js-timers: graceful quit stdin safety timer cleared in writeStdin().finally()
 			const safetyTimer = setTimeout(finalizeQuit, 150);
 			targetInst.child
 				.writeStdin(quitBytes)
@@ -737,6 +742,7 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 		const delay = computeBackoffMs(restartAttempt, initialBackoffMs, maxBackoffMs);
 		restartAttempt += 1;
 		clearRestartTimer();
+		// sauce-lint-allow core/no-raw-js-timers: daemon restart backoff timer tracked in restartTimer and cleared in clearRestartTimer() on stop/spawn
 		restartTimer = setTimeout(() => {
 			restartTimer = null;
 			if (!stopped) spawnNow();
@@ -806,10 +812,23 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 			.then(async (exitRes) => {
 				myInst.exited = true;
 				clearInstanceKillTimer(myInst);
-				await Promise.race([
-					drainStdout,
-					new Promise<void>((r) => setTimeout(r, 50))
-				]);
+				let drainTimer: ReturnType<typeof setTimeout> | null = null;
+				try {
+					await Promise.race([
+						drainStdout,
+						new Promise<void>((r) => {
+							// sauce-lint-allow core/no-raw-js-timers: stdout drain grace timer cleared in finally()
+							drainTimer = setTimeout(() => {
+								drainTimer = null;
+								r();
+							}, 50);
+						})
+					]);
+				} finally {
+					if (drainTimer !== null) {
+						clearTimeout(drainTimer);
+					}
+				}
 				const status = Number.isFinite(exitRes.code) && exitRes.code >= 0 ? exitRes.code : null;
 				notifyEnded(status);
 			})

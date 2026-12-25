@@ -168,6 +168,8 @@
 				: ['top']
 	);
 
+	let overlayState = $state(getLauncherState());
+
 	const screenPosition = $derived<'center' | 'top' | 'top-left' | 'bottom-left'>(
 		overlayState.positionOverride ??
 			(launcherLayerOv?.anchor !== undefined
@@ -289,7 +291,6 @@
 			: fallbackDialogH;
 	});
 
-	let overlayState = $state(getLauncherState());
 	let windowVisible = $state(false);
 	const launcherDismissPolicy = createDismissPolicy({
 		id: 'launcher-overlay',
@@ -532,7 +533,7 @@
 	function filterSectionsByQuery<
 		T extends { readonly title?: string; readonly subtitle?: string; readonly keywords?: readonly string[] },
 		S extends { readonly items: readonly T[] }
-	>(sections: readonly S[], filtering: boolean | undefined, q: string): S[] {
+	>(sections: readonly S[], filtering: boolean | { keepSectionOrder: boolean } | undefined, q: string): S[] {
 		if (filtering === false || !q) return [...sections];
 		const out: S[] = [];
 		for (const sec of sections) {
@@ -1740,6 +1741,7 @@
 		}
 
 		const listView = activeView!;
+		const isShowingDetail = listView.type === 'list' && Boolean(listView.isShowingDetail);
 		const sections = filteredListSections.map((sec) => {
 			const secKey = dedupeKey(seenSec, sec.id);
 			return {
@@ -1767,8 +1769,8 @@
 			itemCount: flatListItems.length,
 			isLoading: Boolean(listView.isLoading),
 			loadingLabel: 'Loading…',
-			splitActive: Boolean(listView.isShowingDetail),
-			renderDetail: Boolean(listView.isShowingDetail),
+			splitActive: isShowingDetail,
+			renderDetail: isShowingDetail,
 			listWidth: 300,
 			assetDir: activeAssetDir,
 			detail: selectedListItem?.detail ?? null
@@ -2379,7 +2381,7 @@
 							{#each [
 								{ act: activeToast.secondaryAction, primary: false },
 								{ act: activeToast.primaryAction, primary: true }
-							] as item}
+							] as item (item.primary ? 'primary' : 'secondary')}
 								{#if item.act}
 									<button
 										class="lnch-footer-btn"

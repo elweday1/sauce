@@ -47,7 +47,7 @@ import {
 import { evictBlurCache } from '../ui/lib/blurred-backdrop-cache.ts';
 import { evictThumbnailCache } from '../ui/lib/thumbnail-cache.ts';
 import * as HostModule from './index.ts';
-import { watchHostPath } from './env.ts';
+import { logHostError, logHostWarn, watchHostPath } from './env.ts';
 
 import tokensCss from '../styles/tokens.css';
 import primitivesCss from '../styles/primitives.css';
@@ -340,8 +340,9 @@ function startSystemdWatchdog(scope: SignalScope): void {
 			const lagMs = elapsedMs - 1000;
 			if (lagMs > LAG_WARN_MS) {
 				const recent = lastSlowIpc && nowUs - lastSlowIpc.atUs < 5_000_000 ? lastSlowIpc : null;
-				console.warn(
-					`[shell] Event loop stall detected: ${elapsedMs}ms between 1s lag probes (lag ~${lagMs}ms)` +
+				logHostWarn(
+					'shell',
+					`Event loop stall detected: ${elapsedMs}ms between 1s lag probes (lag ~${lagMs}ms)` +
 						(recent ? ` (last slow IPC: ${recent.label} took ${recent.ms}ms)` : '')
 				);
 			}
@@ -447,7 +448,7 @@ async function dispatchHostIpc(
 		if (ms > SLOW_IPC_WARN_MS) {
 			const label = describeIpcRequest(raw);
 			lastSlowIpc = { label, ms, atUs: nowUs };
-			console.warn(`[shell] Slow IPC handler: ${label} took ${ms}ms (> ${SLOW_IPC_WARN_MS}ms)`);
+			logHostWarn('shell', `Slow IPC handler: ${label} took ${ms}ms (> ${SLOW_IPC_WARN_MS}ms)`);
 		}
 	}
 }
@@ -542,7 +543,7 @@ function watchHostConfigDir(
 			if (loaded.errors.length > 0) {
 				const first = loaded.errors[0];
 				const msg = `config.kdl error${first.line ? ` (line ${first.line})` : ''}: ${first.message}`;
-				console.error(`[shell] ${msg} — keeping previous config.`);
+				logHostError('shell', `${msg} — keeping previous config.`);
 				host.emit('host:config-error', { message: msg, errors: loaded.errors });
 				return;
 			}
@@ -552,10 +553,10 @@ function watchHostConfigDir(
 				cliOpts
 			);
 			void host.applyConfig(nextCfg).catch((err) => {
-				console.error('[shell] Failed to hot-apply config.kdl:', err);
+				logHostError('shell', 'Failed to hot-apply config.kdl:', err);
 			});
 		} catch (err) {
-			console.error('[shell] Config reload exception:', err);
+			logHostError('shell', 'Config reload exception:', err);
 		}
 	};
 
@@ -638,8 +639,9 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 
 	if (loaded.errors.length > 0) {
 		for (const diag of loaded.errors) {
-			console.error(
-				`[sauce] settings.json${diag.line ? `:${diag.line}` : ''}: ${diag.message}`
+			logHostError(
+				'sauce',
+				`settings.json${diag.line ? `:${diag.line}` : ''}: ${diag.message}`
 			);
 		}
 	}
@@ -650,6 +652,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			configPath,
 			activeConfig: config
 		});
+		// sauce-lint-allow core/no-console-or-print: CLI --check/--doctor report stdout output
 		console.log(cli.json ? JSON.stringify(report) : formatCheckerReport(report));
 		const sys = (globalThis as any).imports?.system;
 		if (sys?.exit) sys.exit(report.ok ? 0 : 1);
@@ -729,7 +732,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 				? `${res.entryPath}?v=${encodeURIComponent(ver)}`
 				: res.entryPath;
 		},
-		onWarn: (msg) => console.warn(`[shell] ${msg}`)
+		onWarn: (msg) => logHostWarn('shell', msg)
 	});
 	options.registerLoaders?.(loader);
 
@@ -830,10 +833,10 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			userModWatcher = watchUserspaceModules({
 				host,
 				roots: [...envModuleRoots, userConfigModulesDir, userDataModulesDir],
-				onWarn: (msg) => console.warn(msg)
+				onWarn: (msg) => logHostWarn('', msg)
 			});
 		}).catch((err) => {
-			console.warn('[shell] Failed to start userspace module watcher:', err);
+			logHostWarn('shell', 'Failed to start userspace module watcher:', err);
 		});
 	}
 
@@ -975,11 +978,12 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	const schedulePersistSettings = () => {
 		if (cli.only) return; // never overwrite desktop settings.json from isolated `--only` entries (e.g. shell lock)
 		if (persistTimer) clearTimeout(persistTimer);
+		// sauce-lint-allow core/no-raw-js-timers: debounced settings persist timer cleared and flushed on lifecycleScope disposal
 		persistTimer = setTimeout(() => {
 			persistTimer = null;
 			suppressConfigWatchUntil = Date.now() + 2000;
 			void writeJsonAtomicAsync(configPath, host.config).catch((err) => {
-				console.warn('[shell] Failed persisting settings.json:', err);
+				logHostWarn('shell', 'Failed persisting settings.json:', err);
 			});
 		}, 350);
 	};
@@ -1000,7 +1004,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 					const dstFile = Gio.File.new_for_path(configPath);
 					tmpFile.move(dstFile, Gio.FileCopyFlags.OVERWRITE, null, null);
 				} catch (err) {
-					console.warn('[shell] Failed flushing settings.json on shutdown:', err);
+					logHostWarn('shell', 'Failed flushing settings.json on shutdown:', err);
 				}
 			}
 		}
@@ -1062,10 +1066,11 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 				}
 			}
 			if (themeApplyTimer) clearTimeout(themeApplyTimer);
+			// sauce-lint-allow core/no-raw-js-timers: debounced theme apply timer cleared in lifecycleScope disposal
 			themeApplyTimer = setTimeout(() => {
 				themeApplyTimer = null;
 				void host.css.applyTheme(host.config.theme).catch((err) => {
-					console.warn('[shell] Failed live-applying theme setting:', err);
+					logHostWarn('shell', 'Failed live-applying theme setting:', err);
 				});
 				if (
 					ev.key === 'accent' ||
@@ -1121,10 +1126,11 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			}
 			if (changed) {
 				if (themeApplyTimer) clearTimeout(themeApplyTimer);
+				// sauce-lint-allow core/no-raw-js-timers: debounced XDG typography timer cleared in lifecycleScope disposal
 				themeApplyTimer = setTimeout(() => {
 					themeApplyTimer = null;
 					void host.css.applyTheme(host.config.theme).catch((err) => {
-						console.warn('[shell] Failed live-applying XDG typography:', err);
+						logHostWarn('shell', 'Failed live-applying XDG typography:', err);
 					});
 				}, 60);
 			}
@@ -1156,6 +1162,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		}
 		idleGcFireAt = targetAt;
 		if (typeof GLib?.timeout_add !== 'function') return;
+		// sauce-lint-allow core/no-raw-glib-timers: coalesced idle GC timer tracked in idleGcTimerId and removed in lifecycleScope disposal
 		idleGcTimerId = GLib.timeout_add(GLib.PRIORITY_LOW ?? 300, delay, () => {
 			idleGcTimerId = 0;
 			idleGcFireAt = 0;
@@ -1216,12 +1223,12 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 				});
 			}
 		} catch (err) {
-			console.warn('[shell] Failed to apply persisted A11y settings on startup:', err);
+			logHostWarn('shell', 'Failed to apply persisted A11y settings on startup:', err);
 		}
 		void themeManager
 			.start()
 			.catch((err) => {
-				console.error('[shell] HostThemeManager failed to start:', err);
+				logHostError('shell', 'HostThemeManager failed to start:', err);
 				void host.css.applyTheme(host.config.theme).catch(() => {});
 			})
 			.finally(() => {
@@ -1355,11 +1362,11 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			lifecycleScope.dispose();
 		},
 		onError(err) {
-			console.error('[shell] Unhandled runtime error:', err);
+			logHostError('shell', 'Unhandled runtime error:', err);
 		},
 		transformError(err) {
 			const message = err instanceof Error ? err.message : String(err);
-			console.error('[shell] Boundary caught render error:', err);
+			logHostError('shell', 'Boundary caught render error:', err);
 			return { message };
 		}
 	});

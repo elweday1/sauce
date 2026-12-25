@@ -516,7 +516,7 @@ test('target module manifests declare valid on-demand activation metadata and va
 	const discovered = await discoverManifests(rootDir);
 	const byId = new Map(discovered.map((m) => [m.id, m]));
 
-	for (const id of ['keybinds-hud', 'powermenu', 'oobe']) {
+	for (const id of ['keybinds-hud', 'powermenu']) {
 		const m = byId.get(id);
 		assert.ok(m, `Expected manifest for ${id}`);
 		assert.equal(m.activation?.mode, 'on-demand');
@@ -529,7 +529,6 @@ test('target module manifests declare valid on-demand activation metadata and va
 		undefined,
 		'capture is eagerly mounted via control-center tile and must not declare on-demand activation'
 	);
-	assert.equal(byId.get('oobe')?.activation?.sentinel, '$XDG_CONFIG_HOME/shell/.oobe-done');
 
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sauce-wave4-manifest-'));
 	try {
@@ -607,7 +606,6 @@ test('real GJS (gjs -m) GC sweep after hydrate/open/close/dehydrate of overlay m
 			JSON.parse(fs.readFileSync(path.join(rootDir, relPath), 'utf8'));
 		const keybindsManifest = readJson('src/modules/keybinds-hud/manifest.json');
 		const powermenuManifest = readJson('src/modules/powermenu/manifest.json');
-		const oobeManifest = readJson('src/modules/oobe/manifest.json');
 
 		await fs.promises.writeFile(
 			entryPath,
@@ -624,7 +622,6 @@ test('real GJS (gjs -m) GC sweep after hydrate/open/close/dehydrate of overlay m
 			} from ${JSON.stringify(path.join(rootDir, 'src/host/index.ts'))};
 			export { default as keybindsHudModule } from ${JSON.stringify(path.join(rootDir, 'src/modules/keybinds-hud/index.ts'))};
 			export { default as powermenuModule } from ${JSON.stringify(path.join(rootDir, 'src/modules/powermenu/index.ts'))};
-			export { default as oobeModule } from ${JSON.stringify(path.join(rootDir, 'src/modules/oobe/index.ts'))};
 			`,
 			'utf8'
 		);
@@ -665,8 +662,7 @@ import {
 	HOST_API_VERSION,
 	createDefaultHostConfig,
 	keybindsHudModule,
-	powermenuModule,
-	oobeModule
+	powermenuModule
 } from ${JSON.stringify(bundleUrl)};
 
 registerGINamespace('GLib', GLib);
@@ -709,8 +705,7 @@ const config = createDefaultHostConfig();
 config.mode = 'headless';
 config.modules = {
 	'keybinds-hud': { enabled: true, options: {} },
-	powermenu: { enabled: true, options: {} },
-	oobe: { enabled: true, options: { autoOpen: false, sentinelPath: ${JSON.stringify(sentinelPath)} } }
+	powermenu: { enabled: true, options: {} }
 };
 
 const loader = new ModuleLoader({
@@ -726,10 +721,6 @@ loader.registerModule('keybinds-hud', {
 loader.registerModule('powermenu', {
 	manifest: { ...${JSON.stringify(powermenuManifest)}, apiVersion: HOST_API_VERSION },
 	load: async () => powermenuModule
-});
-loader.registerModule('oobe', {
-	manifest: { ...${JSON.stringify(oobeManifest)}, apiVersion: HOST_API_VERSION },
-	load: async () => oobeModule
 });
 
 const host = new ShellHost({
@@ -763,7 +754,7 @@ if (!host.running) {
 }
 
 const initialDormant = host.getDormantModules();
-for (const id of ['keybinds-hud', 'powermenu', 'oobe']) {
+for (const id of ['keybinds-hud', 'powermenu']) {
 	if (!initialDormant.includes(id)) {
 		throw new Error('Expected module ' + id + ' to boot dormant, got ' + JSON.stringify(initialDormant));
 	}
@@ -789,8 +780,8 @@ await pumpLoop(30);
 if (gtkReady) flushSync();
 forceGcCycles(5);
 
-// 2. Full hydrate -> open -> close -> dehydrate -> GC sweep cycle across all three overlays
-for (const id of ['keybinds-hud', 'powermenu', 'oobe']) {
+// 2. Full hydrate -> open -> close -> dehydrate -> GC sweep cycle across overlays
+for (const id of ['keybinds-hud', 'powermenu']) {
 	const openRes = await host.ipc.dispatch({ target: id, method: 'open', args: [] });
 	if (!openRes.ok) {
 		throw new Error(id + ' open failed: ' + JSON.stringify(openRes));

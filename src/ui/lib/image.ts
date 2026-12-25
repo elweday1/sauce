@@ -1,4 +1,4 @@
-import { getGI, isGjsEnvironment } from '#gtk';
+import { getGI, isGjsEnvironment, SignalScope } from '#gtk';
 import { bindAbortToCancellable, throwIfAborted } from '../../sys/abort.ts';
 
 declare const IMAGE_BRAND: unique symbol;
@@ -235,7 +235,8 @@ function createGjsImageAdapter(): ImageAdapter {
 	let scratchDmabufPic: any = null;
 	let dmabufBridgeVerified = false;
 	let gcFn: (() => void) | null = null;
-	let nativeIdleSweepTimer: ReturnType<typeof setTimeout> | null = null;
+	const gcScope = new SignalScope();
+	let cancelNativeIdleSweep: (() => void) | null = null;
 	let nativeReleasedBytes = 0;
 	let nativeReleasedCount = 0;
 	let dmabufReleasedSinceGc = 0;
@@ -262,10 +263,8 @@ function createGjsImageAdapter(): ImageAdapter {
 	};
 
 	const runNativeGc = () => {
-		if (nativeIdleSweepTimer !== null) {
-			clearTimeout(nativeIdleSweepTimer);
-			nativeIdleSweepTimer = null;
-		}
+		cancelNativeIdleSweep?.();
+		cancelNativeIdleSweep = null;
 		nativeReleasedBytes = 0;
 		nativeReleasedCount = 0;
 		dmabufReleasedSinceGc = 0;
@@ -292,16 +291,16 @@ function createGjsImageAdapter(): ImageAdapter {
 			runNativeGc();
 			return;
 		}
-		if (nativeIdleSweepTimer === null) {
-			nativeIdleSweepTimer = setTimeout(() => {
-				nativeIdleSweepTimer = null;
+		if (cancelNativeIdleSweep === null) {
+			cancelNativeIdleSweep = gcScope.timeout(NATIVE_RELEASE_SWEEP_DELAY_MS, () => {
+				cancelNativeIdleSweep = null;
 				if (nativeReleasedBytes >= NATIVE_RELEASE_SWEEP_MIN_BYTES || dmabufReleasedSinceGc > 0) {
 					runNativeGc();
 				} else {
 					nativeReleasedBytes = 0;
 					nativeReleasedCount = 0;
 				}
-			}, NATIVE_RELEASE_SWEEP_DELAY_MS);
+			});
 		}
 	};
 

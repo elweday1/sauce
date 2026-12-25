@@ -7,6 +7,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { logGtkWarn } from '../runtime/log.js';
 import type { GtkWidgetLike } from '../renderer/types.js';
 
 export type LayerName = 'background' | 'bottom' | 'top' | 'overlay';
@@ -120,7 +121,10 @@ export function ensureLayerShellPreload(options: PreloadOptions = {}): boolean {
 	if (hasLs && hasBlur) return true;
 	if (!warnedMissingPreload) {
 		warnedMissingPreload = true;
-		console.warn('[svelte-gjs] LayerShell preload libraries are not active in LD_PRELOAD; launch via `sauce`.');
+		logGtkWarn(
+			'svelte-gjs',
+			'LayerShell preload libraries are not active in LD_PRELOAD; launch via `sauce`.'
+		);
 	}
 	return false;
 }
@@ -141,8 +145,9 @@ export function getLayerShell(): any | null {
 				const GLib = getGI('GLib', '2.0');
 				if (GLib?.getenv?.('WAYLAND_DISPLAY') && !warnedMissingPreload) {
 					warnedMissingPreload = true;
-					console.warn(
-						'[svelte-gjs] Gtk4LayerShell.is_supported() returned false on Wayland. ' +
+					logGtkWarn(
+						'svelte-gjs',
+						'Gtk4LayerShell.is_supported() returned false on Wayland. ' +
 							'libgtk4-layer-shell.so must be preloaded before libwayland-client. ' +
 							'Pass `{ layerShell: true }` to `runApp()` or launch with `LD_PRELOAD=/usr/lib64/libgtk4-layer-shell.so gjs -m ...`.'
 					);

@@ -10,6 +10,8 @@
  *   the typed `StyleRule[]` directly with zero CSS string parsing.
  */
 
+import { SignalScope } from '#gtk';
+
 export interface ElementBounds {
 	readonly x: number;
 	readonly y: number;
@@ -73,27 +75,19 @@ export function requestFrame(node: any, callback: () => boolean): () => void {
 		};
 	}
 	let cancelled = false;
-	let timer: ReturnType<typeof setTimeout> | null = null;
+	const scope = new SignalScope();
 	const tick = () => {
-		if (cancelled) return;
-		timer = null;
-		let keepGoing = false;
+		if (cancelled) return false;
 		try {
-			keepGoing = Boolean(callback());
+			return Boolean(callback());
 		} catch {
-			keepGoing = false;
-		}
-		if (keepGoing && !cancelled) {
-			timer = setTimeout(tick, 16);
+			return false;
 		}
 	};
-	timer = setTimeout(tick, 16);
+	scope.timeout(16, tick);
 	return () => {
 		cancelled = true;
-		if (timer !== null) {
-			clearTimeout(timer);
-			timer = null;
-		}
+		scope.dispose();
 	};
 }
 

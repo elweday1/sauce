@@ -24,7 +24,7 @@ import {
 	type DbusInterfaceSpec,
 	type ExportedDbusService
 } from '#sys/dbus';
-import { existsSync, listDir, mkdir, readText, remove, stat, writeText, readFileTextAsync } from '#sys/fs';
+import { existsSync, listDir, mkdir, remove, stat, writeText, readFileTextAsync } from '#sys/fs';
 import { getCacheDir, getStateDir } from '#sys/storage';
 import { getLayerOverride } from '#ui';
 import {

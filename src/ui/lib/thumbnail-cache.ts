@@ -529,8 +529,12 @@ function awaitInFlightJob(job: InFlightJob, callerCancellable: any, signal?: Abo
 				sigId = null;
 				const disconnect = () => { try { callerCancellable.disconnect?.(id); } catch { /* ignore */ } };
 				// Avoid GLib recursive cancellable_mutex deadlock when called inside 'cancelled'
-				if (fromCancellable) setTimeout(disconnect, 0);
-				else disconnect();
+				if (fromCancellable) {
+					// sauce-lint-allow core/no-raw-js-timers: one-shot defer to next mainloop turn to avoid GLib cancellable_mutex deadlock
+					setTimeout(disconnect, 0);
+				} else {
+					disconnect();
+				}
 			}
 		};
 

@@ -7,6 +7,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { logGtkWarn } from '../runtime/log.js';
 import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { setup, type GtkAttachment } from '../attachments/index.js';
 
@@ -508,7 +509,7 @@ export function nativeDragSource(options: NativeDragSourceOptions): GtkAttachmen
 					try {
 						return Gdk.ContentProvider.new_union(providers);
 					} catch (err) {
-						console.warn('[nativeDragSource] new_union failed:', err);
+						logGtkWarn('nativeDragSource', 'new_union failed:', err);
 						return providers[0];
 					}
 				}
@@ -613,12 +614,12 @@ export function nativeDragHover(options: NativeDragHoverOptions): GtkAttachment 
 		const motion = new Gtk.DropControllerMotion();
 		const hoverClass = options.hoverClass ?? 'dnd-spring-hover';
 		const dwellMs = options.dwellMs ?? 380;
-		let dwellTimer: ReturnType<typeof setTimeout> | null = null;
+		let dwellTimer: (() => void) | null = null;
 		let active = false;
 
 		const clearDwell = () => {
 			if (dwellTimer !== null) {
-				clearTimeout(dwellTimer);
+				dwellTimer();
 				dwellTimer = null;
 			}
 		};
@@ -640,7 +641,7 @@ export function nativeDragHover(options: NativeDragHoverOptions): GtkAttachment 
 			options.onEnter?.(x, y);
 			clearDwell();
 			if (options.onDwell && dwellMs >= 0) {
-				dwellTimer = setTimeout(() => {
+				dwellTimer = scope.timeout(dwellMs, () => {
 					dwellTimer = null;
 					if (!active) return;
 					if (options.enabled && !options.enabled()) {
@@ -649,7 +650,7 @@ export function nativeDragHover(options: NativeDragHoverOptions): GtkAttachment 
 					}
 					setHover(false);
 					options.onDwell?.();
-				}, dwellMs);
+				});
 			}
 		});
 

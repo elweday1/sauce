@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { setup } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
 	import { applyA11yToWindow, LayerSurface, MatIcon } from '#ui';
 	import { captureEngine } from './capture-engine.svelte.ts';

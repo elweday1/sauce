@@ -23,7 +23,7 @@ import {
 	type UnixFdHandle
 } from '#sys/dbus';
 import { env, getAppId, inhibit, memoryPressure, paths } from '#sys/desktop';
-import { listDir, readText, readFileTextAsync } from '#sys/fs';
+import { listDir, readFileTextAsync } from '#sys/fs';
 import { exec } from '#sys/process';
 import { SignalScope } from '#ui/surface';
 import {

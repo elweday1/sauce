@@ -7,6 +7,8 @@
  * - Cancellable `hoverGraceMs` pointer-leave timer (never strands a tooltip/preview open)
  */
 
+import { SignalScope } from '#gtk';
+
 export interface DismissPolicyOptions {
 	readonly id: string;
 	readonly groupId?: string;
@@ -45,13 +47,12 @@ export function createDismissPolicy(opts: DismissPolicyOptions): DismissPolicyHa
 	const hoverGraceMs = Math.max(0, opts.hoverGraceMs ?? 180);
 
 	let active = false;
-	let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+	const scope = new SignalScope();
+	let cancelHoverTimer: (() => void) | null = null;
 
 	const clearHoverTimer = (): void => {
-		if (hoverTimer !== null) {
-			clearTimeout(hoverTimer);
-			hoverTimer = null;
-		}
+		cancelHoverTimer?.();
+		cancelHoverTimer = null;
 	};
 
 	const removeFromStack = (): void => {
@@ -101,10 +102,10 @@ export function createDismissPolicy(opts: DismissPolicyOptions): DismissPolicyHa
 				fire('hover-leave');
 				return;
 			}
-			hoverTimer = setTimeout(() => {
-				hoverTimer = null;
+			cancelHoverTimer = scope.timeout(hoverGraceMs, () => {
+				cancelHoverTimer = null;
 				fire('hover-leave');
-			}, hoverGraceMs);
+			});
 		},
 		outsidePress(): void {
 			fire('outside');
@@ -112,7 +113,10 @@ export function createDismissPolicy(opts: DismissPolicyOptions): DismissPolicyHa
 		focusLost(): void {
 			fire('focus-loss');
 		},
-		dispose: deactivate,
+		dispose(): void {
+			deactivate();
+			scope.dispose();
+		},
 		get active(): boolean {
 			return active;
 		}

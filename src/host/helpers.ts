@@ -211,6 +211,7 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): 
 	return Promise.race([
 		promise,
 		new Promise<never>((_, reject) => {
+			// sauce-lint-allow core/no-raw-js-timers: Layer-1 withTimeout primitive cleared in finally()
 			timer = setTimeout(() => {
 				timer = null;
 				reject(new Error(`${label} timed out after ${ms}ms`));

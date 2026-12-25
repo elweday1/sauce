@@ -12,6 +12,8 @@
 import '../runtime/polyfills.js';
 import { createSubscriber } from 'svelte/reactivity';
 import { getGI } from '../runtime/gi.js';
+import { logGtkWarn } from '../runtime/log.js';
+import { SignalScope } from '../runtime/signal-scope.js';
 import { GioSetting, type GioSettingKind } from '../reactivity/desktop.js';
 
 export interface StorageFsAdapter {
@@ -309,7 +311,8 @@ export class JsonStore<T> {
 	private _pendingWriteText: string | null = null;
 	private _activeWritePromise: Promise<boolean> | null = null;
 	private _writeCancellable: any = null;
-	private _flushTimer: ReturnType<typeof setTimeout> | null = null;
+	private _timerScope = new SignalScope();
+	private _flushTimer: (() => void) | null = null;
 	private _notify: (() => void) | null = null;
 	private _subscribe: () => void;
 	private _unwatch: (() => void) | null = null;
@@ -345,8 +348,9 @@ export class JsonStore<T> {
 	private _quarantineCorruptFile(raw: string, err: unknown): void {
 		const backupPath = `${this.path}.corrupt`;
 		try {
-			console.warn(
-				`[svelte-gjs/storage] Corrupt JSON in "${this.path}"; preserving backup at "${backupPath}" before resetting to defaults:`,
+			logGtkWarn(
+				'svelte-gjs/storage',
+				`Corrupt JSON in "${this.path}"; preserving backup at "${backupPath}" before resetting to defaults:`,
 				err
 			);
 			if (this._fs.writeAtomicAsync) {
@@ -451,16 +455,16 @@ export class JsonStore<T> {
 	private _schedulePersist(): void {
 		this._dirty = true;
 		if (this._flushTimer !== null) {
-			clearTimeout(this._flushTimer);
+			this._flushTimer();
 			this._flushTimer = null;
 		}
 		if (this._debounceMs <= 0) {
 			void this._persistAsync(this._value);
 		} else {
-			this._flushTimer = setTimeout(() => {
+			this._flushTimer = this._timerScope.timeout(this._debounceMs, () => {
 				this._flushTimer = null;
 				void this._persistAsync(this._value);
-			}, this._debounceMs);
+			});
 		}
 	}
 
@@ -504,7 +508,7 @@ export class JsonStore<T> {
 
 	flush(): boolean {
 		if (this._flushTimer !== null) {
-			clearTimeout(this._flushTimer);
+			this._flushTimer();
 			this._flushTimer = null;
 		}
 		try {
@@ -518,7 +522,7 @@ export class JsonStore<T> {
 
 	flushAsync(): Promise<boolean> {
 		if (this._flushTimer !== null) {
-			clearTimeout(this._flushTimer);
+			this._flushTimer();
 			this._flushTimer = null;
 		}
 		return this._persistAsync(this._value);
@@ -529,9 +533,10 @@ export class JsonStore<T> {
 			this.flush();
 		}
 		if (this._flushTimer !== null) {
-			clearTimeout(this._flushTimer);
+			this._flushTimer();
 			this._flushTimer = null;
 		}
+		this._timerScope.dispose();
 		if (this._unwatch) {
 			this._unwatch();
 			this._unwatch = null;

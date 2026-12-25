@@ -17,7 +17,7 @@ import {
 	type SortableGridController,
 	type SortableGridItem
 } from './gestures.ts';
-import { isPointerInsideButton, pickWidgetHasClass } from './surface.ts';
+import { isPointerInsideButton, pickWidgetHasClass, SignalScope } from './surface.ts';
 import type { ContextMenuItem } from './types.ts';
 
 /** Snaps `raw` to the closest value in `allowed` (falling back to `fallback` when empty/non-finite). */
@@ -361,18 +361,14 @@ export function useDelayedPresence(
 ): { readonly renderedId: string | null } {
 	let renderedId = $state<string | null>(null);
 	let prevSnapshot: string | null = null;
-	let unmountTimer: ReturnType<typeof setTimeout> | null = null;
 
 	$effect(() => {
 		const next = getActiveId();
 		const prev = prevSnapshot;
 		prevSnapshot = next;
 		const transitionMs = getTransitionMs();
+		const scope = new SignalScope();
 
-		if (unmountTimer !== null) {
-			clearTimeout(unmountTimer);
-			unmountTimer = null;
-		}
 		untrack(() => {
 			if (next !== null) {
 				renderedId = next;
@@ -381,20 +377,16 @@ export function useDelayedPresence(
 				if (delay === 0) {
 					renderedId = null;
 				} else {
-					unmountTimer = setTimeout(() => {
-						unmountTimer = null;
+					scope.timeout(delay, () => {
 						if (getActiveId() === null) renderedId = null;
-					}, delay);
+					});
 				}
 			}
 			onTransition?.(prev, next, transitionMs);
 		});
 
 		return () => {
-			if (unmountTimer !== null) {
-				clearTimeout(unmountTimer);
-				unmountTimer = null;
-			}
+			scope.dispose();
 		};
 	});
 
@@ -462,29 +454,29 @@ export function useLazySurfaceComponent(
 		}
 		const seq = ++loadSeq;
 		let cancelled = false;
+		const loadScope = new SignalScope();
 		loading = false;
 		error = null;
 		component = null;
 
-		const delayTimer = setTimeout(() => {
+		loadScope.timeout(options.loadingDelayMs ?? 220, () => {
 			if (!cancelled && seq === loadSeq && options.getId() === id && !component && !error) {
 				loading = true;
 			}
-		}, options.loadingDelayMs ?? 220);
+		});
 
-		const timeoutTimer = setTimeout(() => {
+		loadScope.timeout(options.timeoutMs ?? 5000, () => {
 			if (!cancelled && seq === loadSeq && options.getId() === id && !component && !error) {
 				loadSeq += 1;
 				error = options.timeoutMessage?.(id) ?? `Timed out loading "${id}".`;
 				loading = false;
 			}
-		}, options.timeoutMs ?? 5000);
+		});
 
 		void Promise.resolve()
 			.then(() => loader())
 			.then((mod) => {
-				clearTimeout(delayTimer);
-				clearTimeout(timeoutTimer);
+				loadScope.dispose();
 				if (cancelled || seq !== loadSeq || options.getId() !== id) return;
 				const comp = mod?.default ?? mod;
 				if (!comp) {
@@ -496,8 +488,7 @@ export function useLazySurfaceComponent(
 				loading = false;
 			})
 			.catch((err) => {
-				clearTimeout(delayTimer);
-				clearTimeout(timeoutTimer);
+				loadScope.dispose();
 				if (cancelled || seq !== loadSeq || options.getId() !== id) return;
 				error = err instanceof Error ? err.message : String(err);
 				loading = false;
@@ -505,8 +496,7 @@ export function useLazySurfaceComponent(
 
 		return () => {
 			cancelled = true;
-			clearTimeout(delayTimer);
-			clearTimeout(timeoutTimer);
+			loadScope.dispose();
 		};
 	});
 

@@ -65,6 +65,7 @@ async function loadSvelteModuleBundle(entryCode, options = {}) {
 					build.onLoad({ filter: /.*/, namespace: 'stub-host' }, () => ({
 						resolveDir: root,
 						contents: `
+							export * from './src/host/helpers.ts';
 							export { defineSettings, live, owned } from './src/host/settings.ts';
 							export const HOST_API_VERSION = 1;
 						`,
@@ -72,10 +73,29 @@ async function loadSvelteModuleBundle(entryCode, options = {}) {
 					}));
 
 					if (options.stubUi !== false) {
+						build.onResolve({ filter: /^#ui\/(.*)$/ }, (args) => ({
+							path: path.join(root, 'src/ui', args.path.slice('#ui/'.length))
+						}));
 						build.onResolve({ filter: /^#ui$/ }, () => ({
-							path: path.join(root, 'src/ui/index.ts')
+							path: '#ui',
+							namespace: 'stub-ui'
+						}));
+						build.onLoad({ filter: /.*/, namespace: 'stub-ui' }, () => ({
+							contents: `
+								export const compileStyleRules = () => '';
+							`,
+							loader: 'js'
 						}));
 					}
+
+					build.onResolve({ filter: /^(gi:\/\/|cairo$)/ }, (args) => ({
+						path: args.path,
+						namespace: 'stub-native'
+					}));
+					build.onLoad({ filter: /.*/, namespace: 'stub-native' }, () => ({
+						contents: 'export default {};',
+						loader: 'js'
+					}));
 
 					build.onResolve({ filter: /^#gtk$/ }, () => ({
 						path: '#gtk',
@@ -161,7 +181,6 @@ test('1. Worker manifests declare runtime="worker" and compiled worker.mjs artif
 		['weather', 'src/modules/applets/weather'],
 		['media', 'src/modules/media'],
 		['browser', 'src/modules/browser'],
-		['software-depot', 'src/modules/software-depot'],
 		['launcher', 'src/modules/launcher']
 	]) {
 		const manifest = JSON.parse(fs.readFileSync(path.join(root, relDir, 'manifest.json'), 'utf8'));
@@ -175,205 +194,6 @@ test('1. Worker manifests declare runtime="worker" and compiled worker.mjs artif
 			`Expected compiled worker bundle for ${id}`
 		);
 		assert.equal(fs.existsSync(entry), true, `Missing compiled worker bundle: ${entry}`);
-	}
-});
-
-test('2. createWorkerStateMirror: $state.raw identity preservation, lazy 0 Hz lifecycle, and worker:ready auto-resync', async () => {
-	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sauce-mirror-test-'));
-	const driverPath = path.join(tmpDir, 'driver.svelte.ts');
-	const mirrorPath = path.join(root, 'src', 'ui', 'lib', 'worker-mirror.svelte.ts');
-
-	fs.writeFileSync(
-		driverPath,
-		`
-		import { flushSync } from 'svelte';
-		import { createWorkerStateMirror } from ${JSON.stringify(mirrorPath)};
-
-		export function createMirrorHarness(options: any) {
-			return createWorkerStateMirror(options);
-		}
-
-		export function observeMirror(mirror: any, onChange: (val: any) => void) {
-			const stop = $effect.root(() => {
-				$effect(() => {
-					onChange(mirror.value);
-				});
-			});
-			flushSync();
-			return () => {
-				stop();
-				flushSync();
-			};
-		}
-		`,
-		'utf8'
-	);
-
-	try {
-		const built = await esbuild.build({
-			entryPoints: [driverPath],
-			bundle: true,
-			format: 'esm',
-			platform: 'neutral',
-			mainFields: ['browser', 'module', 'main'],
-			conditions: ['browser'],
-			nodePaths: [path.join(root, 'node_modules')],
-			write: false,
-			plugins: [
-				{
-					name: 'mirror-test-plugin',
-					setup(build) {
-						build.onResolve({ filter: /^#host$/ }, () => ({
-							path: '#host',
-							namespace: 'stub-host'
-						}));
-						build.onLoad({ filter: /.*/, namespace: 'stub-host' }, () => ({
-							contents: 'export const HOST_API_VERSION = 1;',
-							loader: 'js'
-						}));
-						build.onLoad({ filter: /\.svelte\.ts$/ }, async (args) => {
-							const raw = await fs.promises.readFile(args.path, 'utf8');
-							const stripped = await esbuild.transform(raw, {
-								loader: 'ts',
-								sourcefile: args.path,
-								tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } }
-							});
-							const compiled = compileModule(stripped.code, {
-								filename: args.path,
-								generate: 'client',
-								dev: false
-							});
-							return { contents: compiled.js.code, loader: 'js' };
-						});
-					}
-				}
-			]
-		});
-
-		const mod = await import(
-			`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`
-		);
-
-		let subscribeCount = 0;
-		let unsubscribeCount = 0;
-		let onSubscribeCalls = 0;
-		let onUnsubscribeCalls = 0;
-		let fetchCalls = 0;
-		const workerListeners = new Set();
-		const readyListeners = new Set();
-
-		const initialObj = { seq: 0, items: ['init'] };
-		const firstFetchObj = { seq: 1, items: ['fetched-1', 'big-payload'] };
-		const pushedObj = { seq: 2, items: ['pushed-2'] };
-		const resyncObj = { seq: 3, items: ['resynced-3'] };
-		let fetchReply = firstFetchObj;
-
-		const mockWorker = {
-			running: true,
-			async call(service, method) {
-				assert.equal(service, 'demo-worker');
-				assert.equal(method, 'getState');
-				fetchCalls += 1;
-				return fetchReply;
-			},
-			subscribe(service, cb) {
-				assert.equal(service, 'demo-worker');
-				subscribeCount += 1;
-				workerListeners.add(cb);
-				return () => {
-					workerListeners.delete(cb);
-					unsubscribeCount += 1;
-				};
-			}
-		};
-
-		const eventBus = {
-			on(topic, cb) {
-				assert.equal(topic, 'worker:ready');
-				readyListeners.add(cb);
-				return () => {
-					readyListeners.delete(cb);
-				};
-			}
-		};
-
-		const mirror = mod.createMirrorHarness({
-			worker: mockWorker,
-			service: 'demo-worker',
-			initial: initialObj,
-			fetchInitial: 'getState',
-			eventBus,
-			onSubscribe: () => {
-				onSubscribeCalls += 1;
-			},
-			onUnsubscribe: () => {
-				onUnsubscribeCalls += 1;
-			}
-		});
-
-		// Before any reactive observer attaches: 0 subscriptions, 0 fetches, exact initial identity
-		assert.equal(mirror.value, initialObj);
-		assert.equal(util.types.isProxy(mirror.value), false);
-		assert.equal(mirror.subscribed, false);
-		assert.equal(subscribeCount, 0);
-		assert.equal(fetchCalls, 0);
-		assert.equal(readyListeners.size, 0);
-
-		const observed = [];
-		const stopObserve = mod.observeMirror(mirror, (val) => {
-			observed.push(val);
-		});
-
-		// Subscribed lazily on first active reactive read
-		assert.equal(mirror.subscribed, true);
-		assert.equal(subscribeCount, 1);
-		assert.equal(onSubscribeCalls, 1);
-		assert.equal(readyListeners.size, 1);
-
-		await waitFor(() => fetchCalls === 1 && observed.at(-1) === firstFetchObj);
-		assert.equal(mirror.value, firstFetchObj);
-		assert.equal(util.types.isProxy(mirror.value), false);
-		assert.equal(util.types.isProxy(mirror.value.items), false);
-		assert.equal(mirror.loading, false);
-		assert.equal(mirror.error, null);
-
-		// Worker push event updates $state.raw without Proxy wrapping
-		for (const cb of workerListeners) {
-			cb({ topic: 'state', payload: pushedObj });
-		}
-		await waitFor(() => observed.at(-1) === pushedObj);
-		assert.equal(mirror.value, pushedObj);
-		assert.equal(util.types.isProxy(mirror.value), false);
-
-		// worker:ready triggers automatic fetchInitial() resync
-		fetchReply = resyncObj;
-		for (const cb of readyListeners) {
-			cb({ pid: 999, crashCount: 1 });
-		}
-		await waitFor(() => fetchCalls === 2 && observed.at(-1) === resyncObj);
-		assert.equal(mirror.value, resyncObj);
-
-		// Disposing all reactive observers drops cleanly back to 0 Hz
-		stopObserve();
-		await new Promise((r) => queueMicrotask(r));
-		await new Promise((r) => setTimeout(r, 10));
-
-		assert.equal(mirror.subscribed, false);
-		assert.equal(unsubscribeCount, 1);
-		assert.equal(onUnsubscribeCalls, 1);
-		assert.equal(workerListeners.size, 0);
-		assert.equal(readyListeners.size, 0);
-
-		// Local mutation preserves exact object identity even while idle
-		const localObj = { seq: 4, items: ['local'] };
-		mirror.setLocal(localObj);
-		assert.equal(mirror.value, localObj);
-		assert.equal(util.types.isProxy(mirror.value), false);
-		assert.equal(fetchCalls, 2);
-
-		mirror.destroy();
-	} finally {
-		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
 

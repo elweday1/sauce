@@ -195,12 +195,13 @@ export function pruneMonitorRecord<T>(
 }
 
 export function clearTimerMap(
-	timers: Map<string, ReturnType<typeof setTimeout>>,
+	timers: Map<string, ReturnType<typeof setTimeout> | (() => void)>,
 	shouldRemove?: (key: string) => boolean
 ): void {
 	for (const [k, t] of timers.entries()) {
 		if (!shouldRemove || shouldRemove(k)) {
-			clearTimeout(t);
+			if (typeof t === 'function') t();
+			else clearTimeout(t);
 			timers.delete(k);
 		}
 	}
@@ -242,7 +243,8 @@ export function createMonitorFocusController(
 ): MonitorFocusController {
 	const retryMs = options.retryMs ?? 120;
 	let pendingMonitorKey: string | null = null;
-	let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+	const focusScope = new SignalScope();
+	let cancelPending: (() => void) | null = null;
 
 	function focusFirst(monKey: string): boolean {
 		const surface = options.getSurface(monKey);
@@ -265,14 +267,14 @@ export function createMonitorFocusController(
 			return true;
 		}
 		pendingMonitorKey = monKey;
-		if (pendingTimer !== null) clearTimeout(pendingTimer);
-		pendingTimer = setTimeout(() => {
-			pendingTimer = null;
+		cancelPending?.();
+		cancelPending = focusScope.timeout(retryMs, () => {
+			cancelPending = null;
 			if (pendingMonitorKey === monKey) {
 				focusFirst(monKey);
 				pendingMonitorKey = null;
 			}
-		}, retryMs);
+		});
 		return false;
 	}
 
@@ -285,10 +287,9 @@ export function createMonitorFocusController(
 
 	function dispose(): void {
 		pendingMonitorKey = null;
-		if (pendingTimer !== null) {
-			clearTimeout(pendingTimer);
-			pendingTimer = null;
-		}
+		cancelPending?.();
+		cancelPending = null;
+		focusScope.dispose();
 	}
 
 	return { focusFirst, focus, flushPending, dispose };
@@ -365,18 +366,19 @@ export function createEdgeRevealController(options: EdgeRevealOptions): EdgeReve
 	let mountedByMonitor = $state<Record<string, boolean>>({});
 	let revealerOpenByMonitor = $state<Record<string, boolean>>({});
 
+	const timerScope = new SignalScope();
 	const desiredByMonitor = new Map<string, boolean>();
 	const pointerInside = new Map<string, boolean>();
-	const hotspotDwellTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	const hotspotGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	const leaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	const unmountTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const hotspotDwellTimers = new Map<string, () => void>();
+	const hotspotGraceTimers = new Map<string, () => void>();
+	const leaveTimers = new Map<string, () => void>();
+	const unmountTimers = new Map<string, () => void>();
 	const hotspotSwipeCache = new Map<string, UiAttachment>();
 
-	function cancelTimer(map: Map<string, ReturnType<typeof setTimeout>>, key: string): void {
-		const t = map.get(key);
-		if (!t) return;
-		clearTimeout(t);
+	function cancelTimer(map: Map<string, () => void>, key: string): void {
+		const cancel = map.get(key);
+		if (!cancel) return;
+		cancel();
 		map.delete(key);
 	}
 
@@ -450,10 +452,10 @@ export function createEdgeRevealController(options: EdgeRevealOptions): EdgeReve
 		if (graceMs > 0) {
 			hotspotGraceTimers.set(
 				monKey,
-				setTimeout(() => {
+				timerScope.timeout(graceMs, () => {
 					hotspotGraceTimers.delete(monKey);
 					maybeClearStickyReveal(monKey);
-				}, graceMs)
+				})
 			);
 		}
 	}
@@ -468,10 +470,10 @@ export function createEdgeRevealController(options: EdgeRevealOptions): EdgeReve
 		}
 		hotspotDwellTimers.set(
 			monKey,
-			setTimeout(() => {
+			timerScope.timeout(delay, () => {
 				hotspotDwellTimers.delete(monKey);
 				revealFromEdge(monKey);
-			}, delay)
+			})
 		);
 	}
 
@@ -514,10 +516,10 @@ export function createEdgeRevealController(options: EdgeRevealOptions): EdgeReve
 		}
 		leaveTimers.set(
 			monKey,
-			setTimeout(() => {
+			timerScope.timeout(delay, () => {
 				leaveTimers.delete(monKey);
 				hideNow();
-			}, delay)
+			})
 		);
 	}
 
@@ -602,14 +604,14 @@ export function createEdgeRevealController(options: EdgeRevealOptions): EdgeReve
 						if (!unmountTimers.has(key)) {
 							unmountTimers.set(
 								key,
-								setTimeout(() => {
+								timerScope.timeout(delay, () => {
 									unmountTimers.delete(key);
 									if (!desiredByMonitor.get(key)) {
 										mountedByMonitor = { ...mountedByMonitor, [key]: false };
 										revealerOpenByMonitor = { ...revealerOpenByMonitor, [key]: false };
 										options.onHideMonitor?.(key);
 									}
-								}, delay)
+								})
 							);
 						}
 					}
@@ -627,7 +629,7 @@ export function createEdgeRevealController(options: EdgeRevealOptions): EdgeReve
 	): () => void {
 		const scope = new SignalScope();
 		let stopFrames: (() => void) | null = null;
-		let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+		let cancelFallback: (() => void) | null = null;
 		let started = false;
 
 		const clearHandles = () => {
@@ -636,10 +638,8 @@ export function createEdgeRevealController(options: EdgeRevealOptions): EdgeReve
 				stopFrames = null;
 				try { stop(); } catch { /* ignore */ }
 			}
-			if (fallbackTimer !== null) {
-				clearTimeout(fallbackTimer);
-				fallbackTimer = null;
-			}
+			cancelFallback?.();
+			cancelFallback = null;
 		};
 
 		const openIfDesired = () => {
@@ -670,7 +670,7 @@ export function createEdgeRevealController(options: EdgeRevealOptions): EdgeReve
 				win.queue_draw?.();
 				return true;
 			});
-			fallbackTimer = setTimeout(openIfDesired, 55);
+			cancelFallback = scope.timeout(55, openIfDesired);
 		};
 
 		scope.connect(win, 'map', scheduleOpen);
@@ -684,6 +684,7 @@ export function createEdgeRevealController(options: EdgeRevealOptions): EdgeReve
 		clearTimerMap(hotspotDwellTimers);
 		clearTimerMap(hotspotGraceTimers);
 		clearTimerMap(leaveTimers);
+		timerScope.dispose();
 		desiredByMonitor.clear();
 		pointerInside.clear();
 		hotspotSwipeCache.clear();

@@ -23,8 +23,7 @@
 		sampleWidgetPalette,
 		setGskSnapshotFunc,
 		type GskTextLayoutHandle,
-		type Rgb01,
-		type WidgetPalette
+		type Rgb01
 	} from '#ui';
 	import { createWidgetAnimator, isReducedMotion } from '#ui/motion';
 	import { setup, SignalScope } from '#ui/surface';
@@ -67,7 +66,7 @@
 	let boundaryTimer: ReturnType<typeof setTimeout> | null = null;
 
 	let cachedFontFamily = 'Adwaita Sans';
-	let cachedPalette: WidgetPalette | null = null;
+	let cachedPalette: ReturnType<typeof sampleWidgetPalette> | null = null;
 	let curKey = '';
 	let curLayout: GskTextLayoutHandle | null = null;
 	let outKey = '';
@@ -512,6 +511,7 @@
 		void accentRgb;
 		void desktopStyle.themeRevision;
 		refreshStyleCache();
+		const prevLayoutWidth = curLayout?.width ?? 0;
 		curKey = '';
 		curLayout = null;
 		outKey = '';
@@ -532,7 +532,7 @@
 			const part = extractLeadPart(idx);
 			const inGap = isInGapFallback(part, mediaSec);
 			const hasWordSync = Boolean(!reduced && !inGap && part?.w && part.w.length > 0);
-			const isOverflowing = Boolean(!reduced && !inGap && (curLayout?.width ?? 0) > maxWidth - 4);
+			const isOverflowing = Boolean(!reduced && !inGap && prevLayoutWidth > maxWidth - 4);
 			if (!reduced && (slideT > 0.004 || hasWordSync || isOverflowing)) {
 				animator.wake();
 			} else {

@@ -201,7 +201,7 @@
 				ctx?.on('compositor:gesture', (ev: any) => {
 					const gid = ev && typeof ev === 'object' ? GESTURE_VIEWS[String(ev.id)] : undefined;
 					if (gid) handleGesture(gid, String(ev.phase ?? ''), Number(ev.progress ?? 0), Boolean(ev.committed));
-				}) ?? null
+				})
 			);
 			ctx?.emit('notifications:register-controller', {
 				id: instanceId,

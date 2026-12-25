@@ -418,8 +418,9 @@ export function createSortableGrid<TId extends string = string>(
 	let overTrash = false;
 	let dragOutsideGrid = false;
 	let resizeCancelledOutOfBounds = false;
-	let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-	let settleSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+	const timerScope = new SignalScope();
+	let longPressTimer: (() => void) | null = null;
+	let settleSafetyTimer: (() => void) | null = null;
 	let dragOriginRect: GridBox = { x: 0, y: 0, w: 120, h: rowHeight };
 
 	let tickId: number | null = null;
@@ -995,14 +996,14 @@ export function createSortableGrid<TId extends string = string>(
 
 	function clearLongPressTimer() {
 		if (longPressTimer !== null) {
-			clearTimeout(longPressTimer);
+			longPressTimer();
 			longPressTimer = null;
 		}
 	}
 
 	function clearSettleSafetyTimer() {
 		if (settleSafetyTimer !== null) {
-			clearTimeout(settleSafetyTimer);
+			settleSafetyTimer();
 			settleSafetyTimer = null;
 		}
 	}
@@ -1038,13 +1039,13 @@ export function createSortableGrid<TId extends string = string>(
 
 	function scheduleSettleSafety() {
 		clearSettleSafetyTimer();
-		settleSafetyTimer = setTimeout(() => {
+		settleSafetyTimer = timerScope.timeout(420, () => {
 			settleSafetyTimer = null;
 			if (floatingState.settling || resizeGhostState.settling) {
 				snapAllToTargets();
 				flushSettling();
 			}
-		}, 420);
+		});
 	}
 
 	function isPointOverTrash(px: number, py: number): boolean {
@@ -1256,7 +1257,7 @@ export function createSortableGrid<TId extends string = string>(
 			clearLongPressTimer();
 			if (activationDelayMs > 0) {
 				const capturedId = hit;
-				longPressTimer = setTimeout(() => {
+				longPressTimer = timerScope.timeout(activationDelayMs, () => {
 					longPressTimer = null;
 					if (pendingDragId !== capturedId || draggingId || resizingId) return;
 					const items = options.getItems();
@@ -1290,7 +1291,7 @@ export function createSortableGrid<TId extends string = string>(
 					setOverlayTarget(floatingState, startRect, true);
 					options.onSelect?.(capturedId);
 					options.onDragStart?.(capturedId, idx);
-				}, activationDelayMs);
+				});
 			}
 		});
 
@@ -2090,10 +2091,6 @@ export function createSortableGrid<TId extends string = string>(
 		scope.add(() => safeRemoveController(widget, keyCtrl));
 		return () => scope.dispose();
 	});
-
-	let demoTickId: number | null = null;
-	let demoTickWidget: any = null;
-	const demoFallbackScope = new SignalScope();
 
 	return {
 		grid: gridAttachment,

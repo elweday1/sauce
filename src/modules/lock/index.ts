@@ -11,7 +11,7 @@ import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '
 import type { AuthContract } from './auth-types.ts';
 import { lockController } from './controller.svelte.ts';
 import { checkPamService, createPamFprintAuth } from './pam-fprint.svelte.ts';
-import { lockHost, type LockSessionProvider, type LockWidgetSlot, type LockWidgetSpec } from './widget-host.svelte.ts';
+import { lockHost } from './widget-host.svelte.ts';
 
 export type {
 	AuthContract,

@@ -23,7 +23,6 @@
 		LayerSurface,
 		MatIcon,
 		OverlayShell,
-		passthroughInputRegion,
 		probeImageFileSize,
 		registerLayer,
 		resolveLayer,
@@ -559,8 +558,6 @@
 			setWidgetCursor(widget, 'grab');
 		});
 	}
-
-	const attachPassthrough = passthroughInputRegion();
 
 	/* === 4. Persistent Exclusive-Keyboard Prompt Modal (`prompt`) === */
 	let promptInputValue = $state('');
@@ -1265,8 +1262,7 @@
 	}}
 	onDialogBind={(w) => w?.set_margin_end?.(26)}
 >
-	{#snippet children()}
-		{#if renderedPrompt}
+	{#if renderedPrompt}
 			{@const p = renderedPrompt}
 			<box class="np-body-pad" orientation="vertical" spacing={9}>
 				<box spacing={10} valign="start">
@@ -1416,5 +1412,4 @@
 				{/if}
 			</box>
 		{/if}
-	{/snippet}
 </OverlayShell>

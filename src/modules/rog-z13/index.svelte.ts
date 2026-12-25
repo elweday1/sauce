@@ -22,7 +22,7 @@ import type {
 	PowerProfileId
 } from './types.ts';
 import type { SessionContract } from './deps.types.ts';
-import { exec, execAsync } from '#sys/process';
+import { execAsync } from '#sys/process';
 import { findProgramInPathSync, readTextFileSync } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
 import { createProviderLifecycle } from '#ui/lib/provider-lifecycle.ts';

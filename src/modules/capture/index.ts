@@ -13,7 +13,7 @@ import {
 	type ModuleContext
 } from '#host';
 import { captureEngine } from './capture-engine.svelte.ts';
-import { colorPickerModule, getColorPickerStore } from './color-picker/index.ts';
+import { colorPickerModule, getColorPickerStore } from './color-picker/color-picker.ts';
 import { TRANSLATE_LANGUAGES } from './translate.ts';
 
 function isCaptureSurfaceActive(): boolean {

@@ -88,8 +88,10 @@ async function loadBundle(contents, options = {}) {
 						namespace: 'stub-ui'
 					}));
 					build.onLoad({ filter: /.*/, namespace: 'stub-ui' }, () => ({
+						resolveDir: root,
 						contents: `
 							export function classifyDevice() { return { category: 'speaker', icon: 'speaker' }; }
+							export { createProviderLifecycle } from './src/ui/lib/provider-lifecycle.ts';
 						`,
 						loader: 'js'
 					}));
@@ -242,50 +244,6 @@ test('keybinds-hud merges compositor + shell shortcuts, splits keycaps, and trac
 	}
 });
 
-test('oobe manages sentinel state, compositor include snippets, and open/complete/reset IPC cleanly', async () => {
-	const oobe = await loadModule('src/modules/oobe/index.ts');
-	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sauce-oobe-test-'));
-	const sentinelPath = path.join(tmpDir, '.oobe-done');
-
-	try {
-		assert.equal(oobe.getCompositorIncludeSnippet('hyprland').includeLine, 'source = ~/.config/hypr/sauce.conf');
-		assert.equal(oobe.getCompositorIncludeSnippet('niri').includeLine, 'include "sauce/sauce.kdl"');
-		assert.equal(oobe.isOobeCompleted({ sentinelPath }), false);
-
-		const handlers = new Map();
-		const emitted = [];
-		const ctx = {
-			config: { autoOpen: false, sentinelPath },
-			emit(topic, payload) {
-				emitted.push({ topic, payload });
-			},
-			on(topic, fn) {
-				handlers.set(topic, fn);
-				return () => handlers.delete(topic);
-			}
-		};
-		const stop = await oobe.oobeModule.start(ctx);
-		const ipc = oobe.oobeModule.ipc(ctx);
-		try {
-			assert.equal(ipc.status().completed, false);
-			assert.equal(ipc.open().open, true);
-			oobe.selectOobeTheme('ink', ctx);
-			assert.ok(emitted.some((e) => e.topic === 'theme:set-style' && e.payload.style === 'ink'));
-			const done = await ipc.complete();
-			assert.equal(done.completed, true);
-			assert.equal(done.open, false);
-			assert.equal(oobe.isOobeCompleted({ sentinelPath }), true);
-			const afterReset = await ipc.reset();
-			assert.equal(afterReset.completed, false);
-			assert.equal(oobe.isOobeCompleted({ sentinelPath }), false);
-		} finally {
-			stop();
-		}
-	} finally {
-		fs.rmSync(tmpDir, { recursive: true, force: true });
-	}
-});
-
 test('osk maps content purpose to layouts, supports split-hand geometry, and handles mode/show/hide/toggle IPC', async () => {
 	const osk = await loadModule('src/modules/osk/index.ts');
 	const layouts = await loadModule('src/modules/osk/layouts.ts');
@@ -429,161 +387,6 @@ test('night-light runs cleanly without GTK, updates Kelvin/IPC state, and dispos
 	assert.equal(nl.getNightLightProvider(), null);
 });
 
-test('software-depot executes update checks and streams line-by-line logs via #sys/process adapter', async () => {
-	const bundle = await loadBundle(`
-		export { setProcessAdapter, resetProcessAdapter } from '#sys/process';
-		export { depotEngine } from './src/modules/software-depot/depot-engine.svelte.ts';
-	`);
-	const { depotEngine, setProcessAdapter, resetProcessAdapter } = bundle;
-
-	globalThis.__SAUCE_TEST_BINARIES__ = {
-		dnf: true,
-		pkexec: true,
-		flatpak: false,
-		fwupdmgr: false
-	};
-
-	const killedSignals = [];
-	setProcessAdapter({
-		async exec(argv) {
-			if (argv[0] === 'dnf' && argv.includes('check-upgrade')) {
-				return {
-					ok: true,
-					code: 100,
-					stdout: 'mesa-vulkan-drivers.x86_64   25.0.0-1.fc42   updates\n',
-					stderr: ''
-				};
-			}
-			return { ok: true, code: 0, stdout: '', stderr: '' };
-		},
-		spawn(_argv) {
-			async function* linesOf(items) {
-				for (const item of items) yield item;
-			}
-			return {
-				pid: 4242,
-				stdoutLines: linesOf(['Downloading packages...', 'Verifying transaction']),
-				stderrLines: linesOf([]),
-				exited: Promise.resolve({ code: 0 }),
-				async writeStdin() {},
-				async closeStdin() {},
-				kill(sig) {
-					killedSignals.push(sig ?? 'SIGTERM');
-				}
-			};
-		},
-		launchDetached() {},
-		which: (bin) => `/usr/bin/${bin}`
-	});
-
-	try {
-		const emittedActivities = [];
-		const stop = depotEngine.start({
-			config: {},
-			register(_cap, _meta) {
-				return (payload) => {
-					emittedActivities.push(payload);
-					return {
-						emit(patch) { emittedActivities.push(patch); },
-						next(emitter, nextPayload) { emitter?.(nextPayload); },
-						dispose() {},
-						disposed: false
-					};
-				};
-			},
-			useOptional: () => null
-		});
-
-		try {
-			const count = await depotEngine.refresh();
-			assert.equal(count, 1);
-			assert.equal(depotEngine.updates[0].id, 'mesa-vulkan-drivers');
-			assert.equal(depotEngine.updates[0].version, '25.0.0-1.fc42');
-
-			const updated = await depotEngine.updateAll();
-			assert.equal(updated, true);
-			assert.ok(depotEngine.logs.some((l) => l.text === 'Downloading packages...'));
-			assert.ok(depotEngine.logs.some((l) => l.text.startsWith('Completed:')));
-		} finally {
-			stop();
-		}
-	} finally {
-		delete globalThis.__SAUCE_TEST_BINARIES__;
-		resetProcessAdapter();
-	}
-});
-
-test('software-depot requests isolate: background on update checks and streamed installs', async () => {
-	const bundle = await loadBundle(`
-		export { setProcessAdapter, resetProcessAdapter } from '#sys/process';
-		export { depotEngine } from './src/modules/software-depot/depot-engine.svelte.ts';
-	`);
-	const { depotEngine, setProcessAdapter, resetProcessAdapter } = bundle;
-
-	globalThis.__SAUCE_TEST_BINARIES__ = {
-		dnf: true,
-		pkexec: true,
-		flatpak: false,
-		fwupdmgr: false
-	};
-
-	const execCalls = [];
-	const spawnCalls = [];
-	setProcessAdapter({
-		async exec(argv, opts) {
-			execCalls.push({ argv: [...argv], opts });
-			if (argv[0] === 'dnf' && argv.includes('check-upgrade')) {
-				return {
-					ok: true,
-					code: 100,
-					stdout: 'glib2.x86_64   2.84.0-1.fc42   updates\n',
-					stderr: ''
-				};
-			}
-			return { ok: true, code: 0, stdout: '', stderr: '' };
-		},
-		spawn(argv, opts) {
-			spawnCalls.push({ argv: [...argv], opts });
-			return {
-				pid: 1,
-				stdoutLines: (async function* () {})(),
-				stderrLines: (async function* () {})(),
-				exited: Promise.resolve({ code: 0 }),
-				async writeStdin() {},
-				async closeStdin() {},
-				kill() {}
-			};
-		},
-		launchDetached() {},
-		which: (bin) => `/usr/bin/${bin}`
-	});
-
-	try {
-		const stop = depotEngine.start({
-			config: {},
-			register: () => () => ({ emit() {}, next() {}, dispose() {}, disposed: false }),
-			useOptional: () => null
-		});
-		try {
-			const count = await depotEngine.refresh();
-			assert.equal(count, 1);
-			assert.ok(execCalls.length >= 1);
-			assert.equal(execCalls[0].argv[0], 'dnf');
-			assert.equal(execCalls[0].opts?.isolate, 'background');
-
-			const ok = await depotEngine.updateAll();
-			assert.equal(ok, true);
-			assert.ok(spawnCalls.length >= 1);
-			assert.equal(spawnCalls[0].opts?.isolate, 'background');
-		} finally {
-			stop();
-		}
-	} finally {
-		delete globalThis.__SAUCE_TEST_BINARIES__;
-		resetProcessAdapter();
-	}
-});
-
 test('SignalScope catches errors in timeout and idle callbacks and forwards to onError', async () => {
 	const bundle = await loadBundle(`
 		export { SignalScope } from './src/gtk/runtime/signal-scope.ts';
@@ -661,8 +464,6 @@ test('addGtkEventListener catches sync throws and async rejections and routes to
 
 test('audio pipewire-provider drives unified pw-privacy libpipewire daemon for snapshot, volume, mute, and default-sink', async () => {
 	const sentLines = [];
-	let daemonOnMessage = null;
-	let daemonOnStart = null;
 	const bundle = await loadBundle(
 		`
 			export { hasDbusBus, subscribeDbusSignal } from '#sys/dbus';
@@ -722,8 +523,8 @@ test('audio pipewire-provider drives unified pw-privacy libpipewire daemon for s
 
 		try {
 			await Promise.resolve();
-			daemonOnStart = globalThis.__pwTestHooks.onStart;
-			daemonOnMessage = globalThis.__pwTestHooks.onMessage;
+			const daemonOnStart = globalThis.__pwTestHooks.onStart;
+			const daemonOnMessage = globalThis.__pwTestHooks.onMessage;
 			assert.ok(providedAudio);
 			assert.ok(daemonOnStart && daemonOnMessage);
 			assert.ok(sentLines.includes('audio-subscribe'));

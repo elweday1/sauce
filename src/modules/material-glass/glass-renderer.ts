@@ -1,21 +1,18 @@
 /**
- * Standalone GTK 4.22 MaterialGlass Renderer
+ * Standalone MaterialGlass Renderer
  * (`src/modules/material-glass/glass-renderer.ts`).
  *
  * Implements Rahkeen/MaterialGlass `GlassShader.kt` + `GlassAppearance.kt` + `motion.md`
- * 1:1 inside a dedicated `Gtk.Widget` subclass backed by `Gdk.MemoryTexture` (zero
- * deprecated `Gsk.GLShader` crashes on GTK 4.22 Vulkan/NGL), keeping core shell untouched.
+ * 1:1 on top of `#ui/image` (`imageFromRgbaBytes` + `drawToCairo`) and `#ui/motion`
+ * (`onFrame`), staying 100% GTK-free inside the `modules` layer.
  *
  * Every spring, bevel anchor, corner anchor, merge radius, and tint alpha follows
- * `Rahkeen/MaterialGlass` defaults and runs at VSync via `add_tick_callback`, sleeping
+ * `Rahkeen/MaterialGlass` defaults and runs at VSync via `onFrame`, sleeping
  * at 0% CPU when settled.
  */
 
-import Gtk from 'gi://Gtk?version=4.0';
-import Gdk from 'gi://Gdk?version=4.0';
-import Graphene from 'gi://Graphene?version=1.0';
-import GLib from 'gi://GLib?version=2.0';
-import GObject from 'gi://GObject?version=2.0';
+import { drawImageToCairo, imageFromRgbaBytes, releaseImage, type ImageHandle } from '#ui/image';
+import { onFrame } from '#ui/motion';
 
 export type MaterialGlassScene = 'toolbar' | 'media';
 export type MaterialGlassBackdrop = 'scene' | 'dots';
@@ -310,7 +307,10 @@ function drawIcon(
 }
 
 export interface MaterialGlassStageController {
-	widget: any;
+	attachCanvas(widget: any): () => void;
+	handlePress(x: number): void;
+	handleRelease(): void;
+	handleCancel(): void;
 	setScene(scene: MaterialGlassScene): void;
 	setBackdrop(backdrop: MaterialGlassBackdrop): void;
 	selectTab(idx: number): void;
@@ -320,7 +320,7 @@ export interface MaterialGlassStageController {
 	dispose(): void;
 }
 
-export function createMaterialGlassStageWidget(): MaterialGlassStageController {
+export function createMaterialGlassStageController(): MaterialGlassStageController {
 	let scene: MaterialGlassScene = 'toolbar';
 	let backdrop: MaterialGlassBackdrop = 'scene';
 	let activeTab = 0;
@@ -340,9 +340,8 @@ export function createMaterialGlassStageWidget(): MaterialGlassStageController {
 	let releasePending = false;
 
 	let widget: any = null;
-	let tickId = 0;
-	let lastUs = 0;
-	let cachedTex: any = null;
+	let stopFrame: (() => void) | null = null;
+	let cachedImage: ImageHandle | null = null;
 	let dirty = true;
 	let lastW = 0;
 	let lastH = 0;
@@ -465,8 +464,6 @@ export function createMaterialGlassStageWidget(): MaterialGlassStageController {
 
 		const tabW = barW / 4;
 		const activeCx = startX + tabW * (tabSpring.value + 0.5);
-		const activeScale = 1 + (cfg.pressScale - 1) * pressActors[activeTab].value;
-		const activeR = 29 + (interp1(cfg.pressCornerAnchors, 58) - 29) * pressCorners[activeTab].value;
 
 		const icons: ShapeGeom[] = [];
 		const iconNames: Array<ShapeGeom['icon']> = ['home', 'search', 'chat', 'bell'];
@@ -617,8 +614,7 @@ export function createMaterialGlassStageWidget(): MaterialGlassStageController {
 			}
 		}
 
-		const bytes = GLib.Bytes.new(rgbaBuf);
-		return Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8A8, bytes, w * 4);
+		return imageFromRgbaBytes(rgbaBuf, w, h, w * 4);
 	};
 
 	const stepAll = (dt: number): boolean => {
@@ -645,90 +641,81 @@ export function createMaterialGlassStageWidget(): MaterialGlassStageController {
 	};
 
 	const stopTick = () => {
-		if (tickId !== 0 && widget) {
-			try { widget.remove_tick_callback(tickId); } catch {}
-			tickId = 0;
+		if (stopFrame) {
+			stopFrame();
+			stopFrame = null;
 		}
-		lastUs = 0;
 	};
 
 	const ensureTick = () => {
-		if (tickId !== 0 || !widget || typeof widget.add_tick_callback !== 'function') return;
-		tickId = widget.add_tick_callback((_w: any, clock: any) => {
-			const nowUs = clock?.get_frame_time?.() ?? 0;
-			const dt = lastUs > 0 && nowUs > lastUs ? Math.min(0.04, (nowUs - lastUs) / 1e6) : 1 / 60;
-			lastUs = nowUs;
+		if (stopFrame || !widget) return;
+		stopFrame = onFrame(widget, (dtSec) => {
+			const dt = Math.min(0.04, Math.max(0.001, dtSec));
 			const moving = stepAll(dt);
-			widget.queue_draw?.();
+			widget?.queue_draw?.();
 			if (!moving) {
-				stopTick();
+				stopFrame = null;
 				return false;
 			}
 			return true;
 		});
 	};
 
-	const GlassWidgetClass = GObject.registerClass(
-		{ GTypeName: `SauceMaterialGlassStageWidget_${Date.now().toString(36)}` },
-		class extends Gtk.Widget {
-			vfunc_snapshot(snapshot: any) {
-				const self = this as any;
-				const w = Math.max(1, Math.round(self.get_width?.() ?? 460));
-				const h = Math.max(1, Math.round(self.get_height?.() ?? 170));
-				const { glass, icons, bevel, extrusion } = computeShapes(w, h);
-				if (dirty || !cachedTex || w !== lastW || h !== lastH) {
-					cachedTex = renderTexture(w, h, glass, bevel, extrusion);
-					lastW = w;
-					lastH = h;
-					dirty = false;
-				}
-				const rect = new Graphene.Rect();
-				rect.init(0, 0, w, h);
-				snapshot.append_texture(cachedTex, rect);
+	const releaseCachedImage = () => {
+		if (cachedImage) {
+			releaseImage(cachedImage);
+			cachedImage = null;
+		}
+	};
 
-				// Draw active sliding capsule pill + crisp vector icons directly on top via Cairo
-				const cr = snapshot.append_cairo(rect);
-				if (cr) {
-					if (scene === 'toolbar') {
-						const barW = 280;
-						const fabSize = 62;
-						const gap = 14 + fabSpring.value * 10;
-						const startX = (w - (barW + gap + fabSize)) * 0.5;
-						const tabW = barW / 4;
-						const acx = startX + tabW * (tabSpring.value + 0.5);
-						const acy = h * 0.5;
-						const ascale = 1 + (DEFAULT_CFG.pressScale - 1) * pressActors[activeTab].value;
-						const rw = 34 * ascale;
-						const rh = 29 * ascale;
-						const rr = Math.min(rw, rh) * (1 - 0.35 * pressCorners[activeTab].value);
-						cr.save();
-						cr.setSourceRGBA(0.66, 0.89, 0.84, 0.94);
-						cr.newSubPath();
-						cr.arc(acx + rw - rr, acy - rh + rr, rr, -Math.PI / 2, 0);
-						cr.arc(acx + rw - rr, acy + rh - rr, rr, 0, Math.PI / 2);
-						cr.arc(acx - rw + rr, acy + rh - rr, rr, Math.PI / 2, Math.PI);
-						cr.arc(acx - rw + rr, acy - rh + rr, rr, Math.PI, Math.PI * 1.5);
-						cr.closePath();
-						cr.fill();
-						cr.restore();
-					}
-					for (const s of icons) {
-						if (s.icon && s.iconColor) {
-							drawIcon(cr, s.icon, s.cx, s.cy, s.icon === 'plus' ? 28 : 26, s.iconColor);
-						}
-					}
-				}
+	const drawCanvas = (wIn: number, hIn: number, cr: any) => {
+		const w = Math.max(1, Math.round(wIn || 460));
+		const h = Math.max(1, Math.round(hIn || 170));
+		const { glass, icons, bevel, extrusion } = computeShapes(w, h);
+		if (dirty || !cachedImage || w !== lastW || h !== lastH) {
+			releaseCachedImage();
+			cachedImage = renderTexture(w, h, glass, bevel, extrusion);
+			lastW = w;
+			lastH = h;
+			dirty = false;
+		}
+		if (cachedImage) {
+			drawImageToCairo(cr, cachedImage, 0, 0, w, h);
+		}
+
+		// Draw active sliding capsule pill + crisp vector icons directly on top via Cairo
+		if (scene === 'toolbar') {
+			const barW = 280;
+			const fabSize = 62;
+			const gap = 14 + fabSpring.value * 10;
+			const startX = (w - (barW + gap + fabSize)) * 0.5;
+			const tabW = barW / 4;
+			const acx = startX + tabW * (tabSpring.value + 0.5);
+			const acy = h * 0.5;
+			const ascale = 1 + (DEFAULT_CFG.pressScale - 1) * pressActors[activeTab].value;
+			const rw = 34 * ascale;
+			const rh = 29 * ascale;
+			const rr = Math.min(rw, rh) * (1 - 0.35 * pressCorners[activeTab].value);
+			cr.save();
+			cr.setSourceRGBA(0.66, 0.89, 0.84, 0.94);
+			cr.newSubPath();
+			cr.arc(acx + rw - rr, acy - rh + rr, rr, -Math.PI / 2, 0);
+			cr.arc(acx + rw - rr, acy + rh - rr, rr, 0, Math.PI / 2);
+			cr.arc(acx - rw + rr, acy + rh - rr, rr, Math.PI / 2, Math.PI);
+			cr.arc(acx - rw + rr, acy - rh + rr, rr, Math.PI, Math.PI * 1.5);
+			cr.closePath();
+			cr.fill();
+			cr.restore();
+		}
+		for (const s of icons) {
+			if (s.icon && s.iconColor) {
+				drawIcon(cr, s.icon, s.cx, s.cy, s.icon === 'plus' ? 28 : 26, s.iconColor);
 			}
 		}
-	);
-
-	widget = new GlassWidgetClass();
-	widget.set_size_request(460, 170);
-	widget.set_hexpand(true);
-	widget.set_vexpand(true);
+	};
 
 	const hitTest = (x: number): number => {
-		const w = Math.max(1, widget.get_width?.() ?? 460);
+		const w = Math.max(1, widget?.get_width?.() ?? 460);
 		if (scene === 'media') {
 			const center = w * 0.5;
 			if (!playing || expansionSpring.value < 0.35) return 1;
@@ -744,69 +731,83 @@ export function createMaterialGlassStageWidget(): MaterialGlassStageController {
 		return clamp(Math.floor(((x - x0) / barW) * 4), 0, 3);
 	};
 
-	const click = new Gtk.GestureClick();
-	click.connect('pressed', (_g: any, _n: number, x: number) => {
-		releasePending = false;
-		pressedIdx = hitTest(x);
-		if (scene === 'toolbar') {
-			if (pressedIdx === 4) fabExpanded = !fabExpanded;
-			else activeTab = pressedIdx;
-		} else if (pressedIdx === 1) {
-			playing = !playing;
-		}
-		dirty = true;
-		ensureTick();
-		widget.queue_draw();
-	});
-	click.connect('released', () => {
-		if (pressedIdx >= 0 && pressActors[pressedIdx].value >= 0.75) {
+	return {
+		attachCanvas(nextWidget: any) {
+			stopTick();
+			widget = nextWidget;
+			nextWidget?.set_draw_func?.((_area: any, cr: any, width: number, height: number) => {
+				drawCanvas(width, height, cr);
+			});
+			dirty = true;
+			nextWidget?.queue_draw?.();
+			return () => {
+				stopTick();
+				if (widget === nextWidget) widget = null;
+				releaseCachedImage();
+			};
+		},
+		handlePress(x: number) {
+			releasePending = false;
+			pressedIdx = hitTest(x);
+			if (scene === 'toolbar') {
+				if (pressedIdx === 4) fabExpanded = !fabExpanded;
+				else activeTab = pressedIdx;
+			} else if (pressedIdx === 1) {
+				playing = !playing;
+			}
+			dirty = true;
+			ensureTick();
+			widget?.queue_draw?.();
+		},
+		handleRelease() {
+			if (pressedIdx >= 0 && pressActors[pressedIdx].value >= 0.75) {
+				pressedIdx = -1;
+				releasePending = false;
+			} else {
+				releasePending = true;
+			}
+			ensureTick();
+		},
+		handleCancel() {
 			pressedIdx = -1;
 			releasePending = false;
-		} else {
-			releasePending = true;
-		}
-		ensureTick();
-	});
-	click.connect('stopped', () => {
-		pressedIdx = -1;
-		releasePending = false;
-		ensureTick();
-	});
-	widget.add_controller(click);
-
-	return {
-		widget,
+			ensureTick();
+		},
 		setScene(next: MaterialGlassScene) {
 			scene = next;
 			dirty = true;
-			widget.queue_draw();
+			widget?.queue_draw?.();
 		},
 		setBackdrop(next: MaterialGlassBackdrop) {
 			backdrop = next;
 			dirty = true;
-			widget.queue_draw();
+			widget?.queue_draw?.();
 		},
 		selectTab(idx: number) {
 			activeTab = clamp(idx, 0, 3);
 			dirty = true;
 			ensureTick();
+			widget?.queue_draw?.();
 		},
 		triggerFab() {
 			fabExpanded = !fabExpanded;
 			dirty = true;
 			ensureTick();
+			widget?.queue_draw?.();
 		},
 		togglePlay() {
 			playing = !playing;
 			dirty = true;
 			ensureTick();
+			widget?.queue_draw?.();
 		},
 		getState() {
 			return { scene, backdrop, activeTab, playing, fabExpanded };
 		},
 		dispose() {
 			stopTick();
-			try { widget.remove_controller(click); } catch {}
+			widget = null;
+			releaseCachedImage();
 		}
 	};
 }

@@ -14,6 +14,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { logGtkError } from '../runtime/log.js';
 import { connectManaged, safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import type { GtkElementNode } from './nodes.js';
 import { syncDefaultInteractiveCursor } from './properties.js';
@@ -246,10 +247,10 @@ function reportGtkEventError(err: unknown, node: GtkElementNode, type: string): 
 			eventErrorHandler(err, { tag: node.tag, type });
 			return;
 		} catch (cbErr) {
-			console.error('[svelte-gjs] Error inside GTK event error handler:', cbErr);
+			logGtkError('svelte-gjs', 'Error inside GTK event error handler:', cbErr);
 		}
 	}
-	console.error(`[svelte-gjs] Event error on <${node.tag}> (${type}):`, err);
+	logGtkError('svelte-gjs', `Event error on <${node.tag}> (${type}):`, err);
 }
 
 /**

@@ -341,6 +341,7 @@
 				title: binding.title,
 				artist: binding.artist,
 				album: binding.album,
+				artUrl: '',
 				artLocalPath: binding.artLocalPath
 			}
 		: siblingCount <= 1 && st.active && st.audible !== false

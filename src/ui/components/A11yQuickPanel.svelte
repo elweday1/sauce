@@ -32,8 +32,9 @@
 	/**
 	 * Reusable macOS / GNOME-style Accessibility Quick Panel (`src/ui/components/A11yQuickPanel.svelte`).
 	 */
+	import { onDestroy } from 'svelte';
 	import { announce } from '../lib/a11y.ts';
-	import { setup } from '../lib/surface.ts';
+	import { setup, SignalScope } from '../lib/surface.ts';
 	import type { OskControllerLike } from '../lib/types.ts';
 	import MatIcon from './Icon.svelte';
 	import PopoverHeader from './PopoverHeader.svelte';
@@ -90,8 +91,9 @@
 	let draftTextScale = $state<number | null>(null);
 	let draftAnimSpeed = $state<number | null>(null);
 	let orcaInstalled = $state(true);
-	let sliderApplyTimer: ReturnType<typeof setTimeout> | null = null;
-	let sliderAnnounceTimer: ReturnType<typeof setTimeout> | null = null;
+	const sliderScope = new SignalScope();
+	let cancelSliderApply: (() => void) | null = null;
+	let cancelSliderAnnounce: (() => void) | null = null;
 
 	const a11yStore = getA11yStore();
 	const current = $derived(a11yStore.current);
@@ -119,9 +121,16 @@
 	);
 
 	function clearSliderTimers(): void {
-		if (sliderApplyTimer !== null) { clearTimeout(sliderApplyTimer); sliderApplyTimer = null; }
-		if (sliderAnnounceTimer !== null) { clearTimeout(sliderAnnounceTimer); sliderAnnounceTimer = null; }
+		cancelSliderApply?.();
+		cancelSliderApply = null;
+		cancelSliderAnnounce?.();
+		cancelSliderAnnounce = null;
 	}
+
+	onDestroy(() => {
+		clearSliderTimers();
+		sliderScope.dispose();
+	});
 
 	function commitState(patch: Partial<A11ySettingsState>, announcement?: string): void {
 		const next: A11ySettingsState = { ...a11yStore.current, ...patch };
@@ -201,8 +210,8 @@
 			announce(panelWidget, announcement, 'medium');
 			return;
 		}
-		sliderApplyTimer = setTimeout(() => { sliderApplyTimer = null; applyFn(); }, 120);
-		sliderAnnounceTimer = setTimeout(() => { sliderAnnounceTimer = null; announce(panelWidget, announcement, 'medium'); }, 260);
+		cancelSliderApply = sliderScope.timeout(120, () => { cancelSliderApply = null; applyFn(); });
+		cancelSliderAnnounce = sliderScope.timeout(260, () => { cancelSliderAnnounce = null; announce(panelWidget, announcement, 'medium'); });
 	}
 
 	function setTextScale(val: number, immediate = false): void {

@@ -36,3 +36,39 @@ export function runWidgetDisposers(widget: GtkWidgetLike, node: GtkElementNode):
 		}
 	}
 }
+
+export interface OrigPopoverMethods {
+	popup?: () => void;
+	popdown?: () => void;
+}
+
+const origPopoverMethods = new WeakMap<object, OrigPopoverMethods>();
+
+/**
+ * Stores original `popup` / `popdown` methods for an animated GTK4 Popover in a WeakMap
+ * (avoiding GObject expando properties that risk toggle-ref cycles).
+ */
+export function setOrigPopoverMethod(
+	widget: object,
+	key: keyof OrigPopoverMethods,
+	fn: (() => void) | undefined
+): void {
+	let entry = origPopoverMethods.get(widget);
+	if (fn) {
+		if (!entry) {
+			entry = {};
+			origPopoverMethods.set(widget, entry);
+		}
+		entry[key] = fn;
+	} else if (entry) {
+		delete entry[key];
+		if (!entry.popup && !entry.popdown) {
+			origPopoverMethods.delete(widget);
+		}
+	}
+}
+
+export function getOrigPopoverPopdown(widget: unknown): (() => void) | undefined {
+	if (!widget || typeof widget !== 'object') return undefined;
+	return origPopoverMethods.get(widget)?.popdown;
+}

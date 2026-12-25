@@ -9,7 +9,7 @@
 import { untrack } from 'svelte';
 import { getGI } from '../runtime/gi.js';
 import { desktopStyle } from '../reactivity/desktop.js';
-import { connectManaged, safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
+import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { toKebabCase, toSnakeCase } from '../renderer/properties.js';
 import { registerWidgetDisposer } from '../renderer/disposers.js';
 import type { GtkElementNode } from '../renderer/nodes.js';

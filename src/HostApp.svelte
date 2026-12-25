@@ -8,8 +8,9 @@
 	 *   any provider emitting `host:active-monitor`), with zero provider key lookups.
 	 */
 	import { onMount } from 'svelte';
-	import { getGI, MonitorQuery, safeRemoveSource } from '#gtk';
-	import { unrefNodeTimer, type ActiveModuleHandle, type ShellHost } from '#host';
+	import { getGI, MonitorQuery, SignalScope } from '#gtk';
+	import type { ActiveModuleHandle, ShellHost } from '#host';
+	import { logHostError } from './host/env.ts';
 	import ShellBoundary from './ui/components/ShellBoundary.svelte';
 	import GlassRimOverlay from './ui/components/GlassRimOverlay.svelte';
 	import { registerSlot } from './ui/lib/slots.svelte.ts';
@@ -60,25 +61,20 @@
 	let SettingsWindowComp = $state<any>(null);
 	let settingsCssLoaded = false;
 	const SETTINGS_DEHYDRATE_AFTER_MS = 60_000;
-	let settingsIdleTimerId: number | ReturnType<typeof setTimeout> | null = null;
-	let staggerTimerId: number | ReturnType<typeof setTimeout> | null = null;
+	const timerScope = new SignalScope();
+	let cancelSettingsIdle: (() => void) | null = null;
+	let cancelStagger: (() => void) | null = null;
 
-	function clearHostTimer(id: number | ReturnType<typeof setTimeout> | null): null {
-		if (id === null) return null;
-		const GLib = getGI('GLib', '2.0');
-		if (typeof id === 'number' && GLib) {
-			safeRemoveSource(GLib, id);
-		} else {
-			clearTimeout(id as ReturnType<typeof setTimeout>);
-		}
+	function clearTimerHandle(cancel: (() => void) | null): null {
+		if (cancel) cancel();
 		return null;
 	}
 
 	function scheduleSettingsDehydration(): void {
-		settingsIdleTimerId = clearHostTimer(settingsIdleTimerId);
+		cancelSettingsIdle = clearTimerHandle(cancelSettingsIdle);
 		if (!isMounted) return;
 		const fire = () => {
-			settingsIdleTimerId = null;
+			cancelSettingsIdle = null;
 			if (!isMounted || settingsOpen) return;
 			SettingsWindowComp = null;
 			if (settingsCssLoaded) {
@@ -106,20 +102,11 @@
 			}
 		};
 		const GLib = getGI('GLib', '2.0');
-		if (GLib?.timeout_add) {
-			settingsIdleTimerId = GLib.timeout_add(
-				GLib.PRIORITY_DEFAULT_IDLE ?? 200,
-				SETTINGS_DEHYDRATE_AFTER_MS,
-				() => {
-					fire();
-					return GLib.SOURCE_REMOVE ?? false;
-				}
-			);
-		} else {
-			const timer = setTimeout(fire, SETTINGS_DEHYDRATE_AFTER_MS);
-			unrefNodeTimer(timer);
-			settingsIdleTimerId = timer;
-		}
+		cancelSettingsIdle = timerScope.timeout(
+			SETTINGS_DEHYDRATE_AFTER_MS,
+			fire,
+			GLib?.PRIORITY_DEFAULT_IDLE ?? 200
+		);
 	}
 
 	function closeSettingsWindow(): void {
@@ -131,7 +118,7 @@
 	async function openSettingsWindow(page?: string, anchor?: string, search?: string): Promise<void> {
 		if (!isMounted) return;
 		const reqSeq = ++settingsRequestSeq;
-		settingsIdleTimerId = clearHostTimer(settingsIdleTimerId);
+		cancelSettingsIdle = clearTimerHandle(cancelSettingsIdle);
 		settingsPage = page ?? null;
 		settingsAnchor = anchor ?? null;
 		settingsSearch = search ?? null;
@@ -144,7 +131,7 @@
 					settingsCssLoaded = true;
 				}
 			} catch (err) {
-				console.error('[shell] Failed loading settings CSS:', err);
+				logHostError('shell', 'Failed loading settings CSS:', err);
 			}
 		}
 		if (!SettingsWindowComp) {
@@ -153,7 +140,7 @@
 				if (!isMounted || reqSeq !== settingsRequestSeq) return;
 				SettingsWindowComp = mod?.default ?? mod;
 			} catch (err) {
-				console.error('[shell] Failed loading SettingsWindow:', err);
+				logHostError('shell', 'Failed loading SettingsWindow:', err);
 				return;
 			}
 		}
@@ -164,7 +151,7 @@
 
 	async function syncOverlays(reloadedId?: string): Promise<void> {
 		const gen = ++syncGeneration;
-		staggerTimerId = clearHostTimer(staggerTimerId);
+		cancelStagger = clearTimerHandle(cancelStagger);
 		if (reloadedId) {
 			revisions.set(reloadedId, (revisions.get(reloadedId) ?? 0) + 1);
 		}
@@ -193,7 +180,7 @@
 						component
 					} satisfies MountedOverlay;
 				} catch (err) {
-					console.error(`[shell] Failed loading overlay surface for module "${handle.id}":`, err);
+					logHostError('shell', `Failed loading overlay surface for module "${handle.id}":`, err);
 					void host.quarantineModule(handle.id, err, 'render');
 					return null;
 				}
@@ -216,6 +203,7 @@
 			if (deferred.length === 0) return;
 
 			const GLib = getGI('GLib', '2.0');
+			const idlePrio = GLib?.PRIORITY_DEFAULT_IDLE ?? 200;
 			let cursor = 0;
 			const mountNextBatch = () => {
 				if (!isMounted || gen !== syncGeneration) return;
@@ -225,33 +213,25 @@
 					overlays = [...overlays, ...slice];
 				}
 				if (cursor < deferred.length) {
-					if (GLib?.timeout_add) {
-						staggerTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, 24, () => {
-							staggerTimerId = null;
+					cancelStagger = timerScope.timeout(
+						24,
+						() => {
+							cancelStagger = null;
 							mountNextBatch();
-							return GLib.SOURCE_REMOVE ?? false;
-						});
-					} else {
-						staggerTimerId = setTimeout(() => {
-							staggerTimerId = null;
-							mountNextBatch();
-						}, 24);
-					}
+						},
+						idlePrio
+					);
 				}
 			};
 
-			if (GLib?.timeout_add) {
-				staggerTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, 32, () => {
-					staggerTimerId = null;
+			cancelStagger = timerScope.timeout(
+				32,
+				() => {
+					cancelStagger = null;
 					mountNextBatch();
-					return GLib.SOURCE_REMOVE ?? false;
-				});
-			} else {
-				staggerTimerId = setTimeout(() => {
-					staggerTimerId = null;
-					mountNextBatch();
-				}, 32);
-			}
+				},
+				idlePrio
+			);
 			return;
 		}
 
@@ -278,7 +258,7 @@
 
 		// `host:started` already triggers `syncOverlays()` — avoid running it twice on boot
 		void host.start().catch((err) => {
-			console.error('[shell] ShellHost failed to start:', err);
+			logHostError('shell', 'ShellHost failed to start:', err);
 			try {
 				if (typeof app?.quit === 'function') {
 					app.quit();
@@ -294,8 +274,9 @@
 			isMounted = false;
 			syncGeneration += 1;
 			settingsRequestSeq += 1;
-			staggerTimerId = clearHostTimer(staggerTimerId);
-			settingsIdleTimerId = clearHostTimer(settingsIdleTimerId);
+			cancelStagger = clearTimerHandle(cancelStagger);
+			cancelSettingsIdle = clearTimerHandle(cancelSettingsIdle);
+			timerScope.dispose();
 			for (const unsub of unsubs) unsub();
 			onShutdown?.();
 			void host.stop();
@@ -348,7 +329,7 @@
 		variant="overlay"
 		monitor={activeMonitor}
 		onerror={(err) => {
-			console.error('[shell] Settings window render fault:', err);
+			logHostError('shell', 'Settings window render fault:', err);
 			closeSettingsWindow();
 		}}
 	>

@@ -237,7 +237,8 @@
 		auth: '',
 		power: ''
 	});
-	const hintTimers = new Map<AuthScreenHintZone, ReturnType<typeof setTimeout>>();
+	const timerScope = new SignalScope();
+	const hintTimers = new Map<AuthScreenHintZone, () => void>();
 	let dpmsShownAtMs = 0;
 
 	const bindRef = (get: () => any, set: (w: any) => void) =>
@@ -256,9 +257,9 @@
 	const attachPowerDock = bindRef(() => powerDockWidget, (w) => (powerDockWidget = w));
 
 	function clearHintTimer(zone: AuthScreenHintZone): void {
-		const t = hintTimers.get(zone);
-		if (t !== undefined) {
-			clearTimeout(t);
+		const cancel = hintTimers.get(zone);
+		if (cancel !== undefined) {
+			cancel();
 			hintTimers.delete(zone);
 		}
 	}
@@ -276,10 +277,10 @@
 		}
 		hintTimers.set(
 			zone,
-			setTimeout(() => {
+			timerScope.timeout(220, () => {
 				hintTimers.delete(zone);
 				if (hoverHints[zone] !== trimmed) hoverHints = { ...hoverHints, [zone]: trimmed };
-			}, 220)
+			})
 		);
 	}
 
@@ -429,26 +430,27 @@
 
 	let prevErrorSeq = 0;
 	let prevErrorMsg = '';
-	let errorPulseTimer: ReturnType<typeof setTimeout> | null = null;
-	let errorShakeTimer: ReturnType<typeof setTimeout> | null = null;
-	let errorRestartTimer: ReturnType<typeof setTimeout> | null = null;
+	let cancelErrorPulse: (() => void) | null = null;
+	let cancelErrorShake: (() => void) | null = null;
+	let cancelErrorRestart: (() => void) | null = null;
 
 	function clearErrorTimers(): void {
-		if (errorPulseTimer !== null) { clearTimeout(errorPulseTimer); errorPulseTimer = null; }
-		if (errorShakeTimer !== null) { clearTimeout(errorShakeTimer); errorShakeTimer = null; }
-		if (errorRestartTimer !== null) { clearTimeout(errorRestartTimer); errorRestartTimer = null; }
+		cancelErrorPulse?.(); cancelErrorPulse = null;
+		cancelErrorShake?.(); cancelErrorShake = null;
+		cancelErrorRestart?.(); cancelErrorRestart = null;
 	}
 
 	$effect(() => () => {
 		clearAllHoverHints();
 		clearErrorTimers();
+		timerScope.dispose();
 	});
 
 	function triggerAuthErrorFeedback(): void {
 		clearErrorTimers();
 		errorPulse = true;
 		const pulseMs = Math.max(180, scaleDuration(480) || 480);
-		errorPulseTimer = setTimeout(() => { errorPulseTimer = null; errorPulse = false; }, pulseMs);
+		cancelErrorPulse = timerScope.timeout(pulseMs, () => { cancelErrorPulse = null; errorPulse = false; });
 
 		const shakeDur = scaleDuration(320);
 		if (isReducedMotion() || getAnimationScale() <= 0 || shakeDur <= 0) {
@@ -457,11 +459,11 @@
 		}
 		const startShake = () => {
 			errorShake = true;
-			errorShakeTimer = setTimeout(() => { errorShakeTimer = null; errorShake = false; }, shakeDur + 40);
+			cancelErrorShake = timerScope.timeout(shakeDur + 40, () => { cancelErrorShake = null; errorShake = false; });
 		};
 		if (errorShake) {
 			errorShake = false;
-			errorRestartTimer = setTimeout(() => { errorRestartTimer = null; startShake(); }, 18);
+			cancelErrorRestart = timerScope.timeout(18, () => { cancelErrorRestart = null; startShake(); });
 		} else {
 			startShake();
 		}
@@ -609,8 +611,9 @@
 		const wasOpen = prevA11yOpen;
 		prevA11yOpen = a11yOpen;
 		if (wasOpen && !a11yOpen && !unlocking) {
-			const timer = setTimeout(() => { try { entryWidget?.grab_focus?.(); } catch { /* ignore */ } }, 40);
-			return () => clearTimeout(timer);
+			const scope = new SignalScope();
+			scope.timeout(40, () => { try { entryWidget?.grab_focus?.(); } catch { /* ignore */ } });
+			return () => scope.dispose();
 		}
 	});
 
@@ -623,7 +626,6 @@
 		if (!root) return;
 		try {
 			if (root.has_css_class?.('lock-glass-host')) {
-				root.__shellLiquidGlass?.queue_draw?.();
 				root.queue_draw?.();
 			}
 			let child = root.get_first_child?.();
@@ -692,15 +694,15 @@
 		void resumeSeq;
 		if (monitors.length === 0 || dpmsPaused) return;
 		updateClockStrings();
-		let timer: ReturnType<typeof setTimeout> | null = null;
+		const clockScope = new SignalScope();
 		const scheduleNextMinute = () => {
-			timer = setTimeout(() => {
+			clockScope.timeout(Math.max(200, 60_000 - (Date.now() % 60_000) + 30), () => {
 				updateClockStrings();
 				scheduleNextMinute();
-			}, Math.max(200, 60_000 - (Date.now() % 60_000) + 30));
+			});
 		};
 		scheduleNextMinute();
-		return () => { if (timer !== null) clearTimeout(timer); };
+		return () => clockScope.dispose();
 	});
 
 	let lastHandledResumeSeq = 0;
@@ -754,9 +756,10 @@
 			} catch { /* ignore */ }
 		};
 		if (wgt.get_mapped?.()) tryFocus();
-		const t = setTimeout(tryFocus, 40);
+		const focusScope = new SignalScope();
+		focusScope.timeout(40, tryFocus);
 		return () => {
-			clearTimeout(t);
+			focusScope.dispose();
 			extraCleanup?.();
 			if (entryWidget === wgt) entryWidget = null;
 		};
@@ -917,7 +920,7 @@
 			stageByMonitor = { ...stageByMonitor, [monKey]: stage };
 			const scope = new SignalScope();
 			let stopStageTick: (() => void) | null = null;
-			let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+			let cancelFallback: (() => void) | null = null;
 			let started = false;
 
 			const clearHandles = () => {
@@ -926,7 +929,8 @@
 					stopStageTick = null;
 					stop();
 				}
-				if (fallbackTimer !== null) { clearTimeout(fallbackTimer); fallbackTimer = null; }
+				cancelFallback?.();
+				cancelFallback = null;
 			};
 
 			const finishInstant = () => {
@@ -954,7 +958,7 @@
 						return false;
 					});
 					if (!stopStageTick) {
-						fallbackTimer = setTimeout(finishInstant, 16);
+						cancelFallback = scope.timeout(16, finishInstant);
 					}
 					return;
 				}
@@ -986,7 +990,7 @@
 					return true;
 				});
 				if (!stopStageTick) {
-					fallbackTimer = setTimeout(finishInstant, 32);
+					cancelFallback = scope.timeout(32, finishInstant);
 				}
 			};
 

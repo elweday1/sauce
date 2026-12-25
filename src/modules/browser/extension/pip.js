@@ -1,4 +1,4 @@
-/* global chrome, document, window, getComputedStyle */
+/* global chrome, document, window, navigator, Element, documentPictureInPicture, getComputedStyle */
 
 (() => {
   if (window.__saucePipInstalled) return;

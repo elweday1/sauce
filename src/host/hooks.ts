@@ -10,7 +10,15 @@
  */
 
 import type { HostHookEntry } from './config.ts';
-import { getHostGI, getNodeBuiltin, getUserConfigDir, safeRemoveSource } from './env.ts';
+import {
+	getHostGI,
+	getNodeBuiltin,
+	getUserConfigDir,
+	logHostError,
+	logHostInfo,
+	logHostWarn,
+	safeRemoveSource
+} from './env.ts';
 import type { ShellHost } from './index.ts';
 import type { EventHandle } from './types.ts';
 
@@ -87,6 +95,7 @@ function scheduleTimer(delayMs: number, callback: () => void): TimerHandle {
 	const ms = Math.max(0, Math.round(delayMs));
 	const GLib = getHostGI('GLib', '2.0');
 	if (GLib && typeof GLib.timeout_add === 'function') {
+		// sauce-lint-allow core/no-raw-glib-timers: Layer-1 scheduleTimer primitive returning a safeRemoveSource cancel handle
 		let id: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, ms, () => {
 			id = null;
 			callback();
@@ -103,6 +112,7 @@ function scheduleTimer(delayMs: number, callback: () => void): TimerHandle {
 		};
 	}
 
+	// sauce-lint-allow core/no-raw-js-timers: Layer-1 Node-safe scheduleTimer primitive returning a clearTimeout cancel handle
 	let handle: ReturnType<typeof setTimeout> | null = setTimeout(() => {
 		handle = null;
 		callback();
@@ -302,8 +312,8 @@ export class HostHooksRunner {
 		this.watchHooksDir = options.watchHooksDir !== false;
 		this.maxConcurrency = Math.max(1, options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY);
 		this.defaultTimeoutMs = Math.max(0, options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS);
-		this.onWarn = options.onWarn ?? ((msg) => console.warn(`[shell-hooks] ${msg}`));
-		this.onError = options.onError ?? ((msg, err) => console.error(`[shell-hooks] ${msg}`, err));
+		this.onWarn = options.onWarn ?? ((msg) => logHostWarn('shell-hooks', msg));
+		this.onError = options.onError ?? ((msg, err) => logHostError('shell-hooks', msg, err));
 		this.executor = options.executor ?? createDefaultExecutor(this.activeProcs, this.onWarn);
 	}
 
@@ -403,7 +413,11 @@ export class HostHooksRunner {
 				return this.executor(argv, opts?.env ?? {}, timeoutMs);
 			},
 			log: (...args) => {
-				console.log(`[sauce-hook:${hookLabel}]`, ...args);
+				if (args.length === 0) {
+					logHostInfo(`sauce-hook:${hookLabel}`, '');
+				} else {
+					logHostInfo(`sauce-hook:${hookLabel}`, String(args[0]), ...args.slice(1));
+				}
 			}
 		};
 	}

@@ -3,6 +3,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { logGtkWarn } from '../runtime/log.js';
 import { safeRemoveController } from '../runtime/signal-scope.js';
 import {
 	applyAriaAttribute,
@@ -1958,7 +1959,7 @@ function applyRawProperty(
 	try {
 		widget[rawKey] = value;
 	} catch (err) {
-		console.warn(`[svelte-gjs] Unable to set property "${rawKey}" (${snakeKey}) on widget:`, err);
+		logGtkWarn('svelte-gjs', `Unable to set property "${rawKey}" (${snakeKey}) on widget:`, err);
 	}
 }
 

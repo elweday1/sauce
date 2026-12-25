@@ -1,3 +1,4 @@
+/* global AbortController, fetch */
 /**
  * Unified Drop Payload Classifier & Action Dispatcher (`src/modules/dock/dock-drop-actions.ts`).
  *
@@ -6,8 +7,7 @@
  * Trash (move local files to Trash).
  */
 import { clipboard } from '#sys/desktop';
-import { copyNoClobber, trash } from '#sys/fs';
-import { exec } from '#sys/process';
+import { copyNoClobber, trash, writeBytes } from '#sys/fs';
 import type { NativeDropPayload } from '#ui/gestures';
 
 export interface ClassifiedDrop {
@@ -136,6 +136,37 @@ function deriveSafeDownloadName(url: string): string {
 	return `download-${Date.now()}`;
 }
 
+async function fetchRemoteBytes(
+	url: string,
+	timeoutMs = 60_000
+): Promise<{ ok: true; bytes: Uint8Array; contentType: string } | { ok: false; error: string }> {
+	let lastError = 'Unknown download error';
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const ac = new AbortController();
+		const timer = setTimeout(() => ac.abort(), timeoutMs);
+		try {
+			const resp = await fetch(url, {
+				method: 'GET',
+				headers: { 'User-Agent': 'Mozilla/5.0' },
+				signal: ac.signal
+			});
+			if (!resp.ok) {
+				lastError = `HTTP ${resp.status}`;
+				if (resp.status >= 400 && resp.status < 500) break;
+				continue;
+			}
+			const contentType = resp.headers?.get?.('content-type') ?? '';
+			const buf = await resp.arrayBuffer();
+			return { ok: true, bytes: new Uint8Array(buf), contentType };
+		} catch (err) {
+			lastError = String(err);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+	return { ok: false, error: lastError };
+}
+
 export async function dispatchRecentsDrop(
 	payload: NativeDropPayload,
 	destDir: string
@@ -177,41 +208,27 @@ export async function dispatchRecentsDrop(
 			remoteUrls.map(async (url) => {
 				const fileName = deriveSafeDownloadName(url);
 				const outPath = `${cleanDest}/${fileName}`;
-				const res = await exec([
-					'curl',
-					'-fsSL',
-					'-A',
-					'Mozilla/5.0',
-					'--retry',
-					'1',
-					'--max-time',
-					'60',
-					'-w',
-					'%{content_type}',
-					'-o',
-					outPath,
-					url
-				]).catch((err) => ({ ok: false, code: -1, stdout: '', stderr: String(err) }));
+				const res = await fetchRemoteBytes(url);
 				if (!res.ok) {
 					console.warn(
-						`[recents-drop] curl failed for ${url} -> ${outPath}:`,
-						(res as any).code,
-						(res as any).stderr ?? ''
+						`[recents-drop] download failed for ${url} -> ${outPath}:`,
+						res.error
 					);
 					return { ok: false, isHtml: false, finalPath: '' };
 				}
-				const contentType = String((res as any).stdout ?? '').trim();
+				const contentType = res.contentType.trim();
 				const isHtml = contentType.toLowerCase().startsWith('text/html');
 				const hasExt = /\.[a-z0-9]{1,8}$/i.test(fileName);
-				let finalPath = outPath;
-				if (!hasExt) {
-					const ext = extensionForMime(contentType);
-					if (ext) {
-						const moved = await exec(['mv', '-n', outPath, `${outPath}${ext}`]).catch(() => ({
-							ok: false
-						}));
-						if (moved.ok) finalPath = `${outPath}${ext}`;
-					}
+				const ext = hasExt ? '' : extensionForMime(contentType);
+				const finalPath = `${outPath}${ext}`;
+				try {
+					await writeBytes(finalPath, res.bytes, { atomic: true, mkdir: true });
+				} catch (err) {
+					console.warn(
+						`[recents-drop] failed to write downloaded file ${finalPath}:`,
+						err
+					);
+					return { ok: false, isHtml: false, finalPath: '' };
 				}
 				return { ok: true, isHtml, finalPath };
 			})

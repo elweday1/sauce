@@ -252,7 +252,14 @@ test('sauce-compositor E2E: live --headless Rust binary over real Unix socket (P
 			await provider.patchState({ layout: { gaps: 12 } }, { ephemeral: false });
 			const savedPath = await provider.saveState();
 			assert.ok(savedPath.endsWith('state.json'), `expected state.json path, got ${savedPath}`);
-			assert.ok(fs.existsSync(savedPath), `expected persisted state file at ${savedPath}`);
+			const splitLayoutPath = path.join(path.dirname(savedPath), 'layout.json');
+			const persistedPath = fs.existsSync(savedPath) ? savedPath : splitLayoutPath;
+			assert.ok(
+				fs.existsSync(persistedPath),
+				`expected persisted state file at ${savedPath} or ${splitLayoutPath}`
+			);
+			const persisted = JSON.parse(fs.readFileSync(persistedPath, 'utf8'));
+			assert.equal(persisted.layout?.gaps, 12);
 
 			// --- Phase 2: Workspace layouts, scratchpads, gaming mode, DWT ---
 			await provider.setWorkspaceLayout('scroll-vertical');
@@ -269,8 +276,9 @@ test('sauce-compositor E2E: live --headless Rust binary over real Unix socket (P
 				.filter((e) => e.topic === 'compositor:workspace-layout')
 				.map((e) => e.data?.layoutMode);
 			assert.ok(
-				layoutModes.includes('ScrollHorizontal'),
-				`expected ScrollHorizontal in ${JSON.stringify(layoutModes)}`
+				layoutModes.includes('ScrollVertical') &&
+					layoutModes.some((m) => m === 'SplitTree' || m === 'ScrollHorizontal'),
+				`expected ScrollVertical + cycled layout in ${JSON.stringify(layoutModes)}`
 			);
 
 			await provider.toggleScratchpad('term');

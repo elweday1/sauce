@@ -245,7 +245,7 @@ test('26. Calendar module and Dash module have zero coupling to prayer or weathe
 
 test('28. Compositor-independence invariants', async () => {
 	// Greeter never shells out to `niri` or reads `NIRI_SOCKET` directly
-	for (const rel of ['src/modules/greeter/entry.ts', 'src/modules/greeter/GreeterView.svelte', 'src/modules/greeter/greeter-client.ts']) {
+	for (const rel of ['src/modules/greeter/entry.ts', 'src/modules/greeter/GreeterWidgets.svelte', 'src/modules/greeter/greeter-controller.svelte.ts', 'src/modules/greeter/greeter-client.ts']) {
 		const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
 		assert.equal(/NIRI_SOCKET|['"]niri['"]|niri-session/.test(src), false, `${rel} must not hardcode Niri`);
 	}

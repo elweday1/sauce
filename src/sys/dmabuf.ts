@@ -140,6 +140,7 @@ function receiveFdAsync(
 				cancelId = null;
 				// g_cancellable_disconnect() deadlocks if called synchronously inside a 'cancelled' callback.
 				if (fromCancellable) {
+					// sauce-lint-allow core/no-raw-js-timers: one-shot 0ms defer avoids g_cancellable_disconnect deadlock
 					setTimeout(() => {
 						try {
 							cancellable.disconnect(id);
@@ -175,6 +176,7 @@ function receiveFdAsync(
 			cancelId = cancellable.connect(() => finishResolve(null, true));
 		}
 
+		// sauce-lint-allow core/no-raw-js-timers: DMA-BUF receive timeout tracked in timerId and cleared in cleanup()
 		timerId = setTimeout(() => {
 			finishReject(new Error('Timed out waiting for DMA-BUF FD'));
 		}, timeoutMs);

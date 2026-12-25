@@ -19,7 +19,7 @@ window.lnch-window separator {
 window.lnch-window spinner { color: var(--shell-secondary); }
 
 button.lnch-scrim {
-	background-color: rgba(0, 0, 0, 0.004);
+	background-color: alpha(currentColor, 0.004);
 	background-image: none;
 	border: none;
 	border-radius: 0;

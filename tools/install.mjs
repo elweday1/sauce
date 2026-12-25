@@ -77,13 +77,11 @@ export async function cmdInstall(args = []) {
 	}
 
 	const vicinaeShimSrc = path.join(ROOT, 'packaging', 'vicinae');
-	let installedVicinaeShim = false;
 	if (fsSync.existsSync(vicinaeShimSrc)) {
 		const vicinaeShimDst = path.join(localBin, 'vicinae');
 		await fs.chmod(vicinaeShimSrc, 0o755);
 		await fs.rm(vicinaeShimDst, { force: true });
 		await fs.symlink(vicinaeShimSrc, vicinaeShimDst);
-		installedVicinaeShim = true;
 	}
 
 	// Clean up legacy split-binary symlinks pointing into this repository

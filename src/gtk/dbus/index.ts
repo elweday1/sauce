@@ -9,6 +9,7 @@
 import '../runtime/polyfills.js';
 import { createSubscriber } from 'svelte/reactivity';
 import { getGI } from '../runtime/gi.js';
+import { logGtkError } from '../runtime/log.js';
 import {
 	buildInterfaceXml,
 	packVariant,
@@ -336,7 +337,7 @@ export function createDbusProxy(target: DbusTarget): DbusProxy {
 					try {
 						listener(changedObj, invList);
 					} catch (err) {
-						console.error('[svelte-gjs/dbus] PropertiesChanged listener error:', err);
+						logGtkError('svelte-gjs/dbus', 'PropertiesChanged listener error:', err);
 					}
 				}
 			},

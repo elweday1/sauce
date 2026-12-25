@@ -82,8 +82,7 @@
 		formatDockItemAriaLabel,
 		formatOriginRectSig,
 		getFolderStackLabel,
-		isPointerDraggedOutsideDock,
-		parseBoundsResult
+		isPointerDraggedOutsideDock
 	} from './dock-geometry.ts';
 	import DockAppFolderItem from './DockAppFolderItem.svelte';
 	import DockAppFolderWindow from './DockAppFolderWindow.svelte';
@@ -2198,10 +2197,6 @@
 	{@const wantShow = edgeReveal.shouldShow(target.key, target.connector)}
 	{@const isMounted = Boolean(edgeReveal.mountedByMonitor[target.key])}
 	{@const isRevealerOpen = Boolean(edgeReveal.revealerOpenByMonitor[target.key])}
-	{@const pinnedCount = dockStore.pinnedSlots.length}
-	{@const showSep = cfg.showSeparator && pinnedCount > 0 && dockStore.runningOnlyEntries.length > 0}
-	{@const viewportCrossSize = cfg.iconSize + 114 + cfg.margin}
-	{@const floatingLabelText = getFloatingLabelInfo(target.key)?.text ?? null}
 	{@const dockNeedsOverlay =
 		isOutputFullscreen(compositor, target.connector) &&
 		(dockStore.forceReveal ||

@@ -7,7 +7,7 @@
 	 */
 	import { registerLayer, useConfigRev } from '#ui';
 	import { getPanelsContext, type PanelsConfig } from './index.ts';
-	import { panelEntries, TOP_BAR_PANEL_PRESET } from './panels-layout.svelte.ts';
+	import { panelEntries, TOP_BAR_PANEL_PRESET, type PanelEntry } from './panels-layout.svelte.ts';
 	import PanelStrip from './PanelStrip.svelte';
 
 	const ctx = getPanelsContext();
@@ -26,9 +26,9 @@
 		showTop &&
 			TOP_BAR_PANEL_PRESET.items.some((e) => e === 'dock' || (Array.isArray(e) && e.includes('dock')))
 	);
-	const items = $derived(
+	const items = $derived<readonly PanelEntry[]>(
 		topHasDock
-			? panelEntries().flatMap((e) =>
+			? panelEntries().flatMap<PanelEntry>((e) =>
 					e === 'dock' ? [] : Array.isArray(e) ? [e.filter((m) => m !== 'dock')] : [e]
 				)
 			: panelEntries()

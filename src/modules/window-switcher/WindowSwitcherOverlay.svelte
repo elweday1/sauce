@@ -1401,8 +1401,7 @@
 		}}
 		onHidden={resetHiddenState}
 	>
-		{#snippet children()}
-			<overlay hexpand vexpand>
+		<overlay hexpand vexpand>
 				<box orientation="vertical" spacing={8} onscroll={handleDialogScroll}>
 					{#if workspaceTabs.length > 1 || searchOpen || sameAppFilter || searchQuery}
 						<centerbox class="ws-header">
@@ -1626,6 +1625,5 @@
 					</box>
 				{/if}
 			</overlay>
-		{/snippet}
 	</OverlayShell>
 {/key}

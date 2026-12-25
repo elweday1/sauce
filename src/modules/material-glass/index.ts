@@ -1,5 +1,5 @@
 /**
- * Standalone MaterialGlass GTK4/GSK Showcase Module
+ * Standalone MaterialGlass Showcase Module
  * (`src/modules/material-glass/index.ts`).
  *
  * Exposes IPC:
@@ -8,122 +8,99 @@
  *   sauce call material-glass hide
  *   sauce call material-glass scene <toolbar|media>
  *   sauce call material-glass backdrop <scene|dots>
+ *   sauce call material-glass tab <0..3>
+ *   sauce call material-glass play
  *   sauce call material-glass status
  */
 
-import Gtk from 'gi://Gtk?version=4.0';
-import Gdk from 'gi://Gdk?version=4.0';
 import { createModuleSlot, type ModuleBehavior, type ModuleContext } from '#host';
 import {
-	createMaterialGlassStageWidget,
+	createMaterialGlassStageController,
 	type MaterialGlassBackdrop,
 	type MaterialGlassScene,
 	type MaterialGlassStageController
-} from './glass-renderer.js';
+} from './glass-renderer.ts';
 
 const slot = createModuleSlot<Record<string, unknown>>();
-let win: any = null;
 let stage: MaterialGlassStageController | null = null;
 let open = false;
+const listeners = new Set<(open: boolean) => void>();
 
-function ensureWindow(): any {
-	if (win) return win;
-	if (!Gtk?.Window) return null;
-
-	stage = createMaterialGlassStageWidget();
-	win = new Gtk.Window({
-		title: 'MaterialGlass Stage',
-		default_width: 480,
-		default_height: 180,
-		resizable: false,
-		decorated: true
-	});
-	win.set_child(stage.widget);
-	win.connect('close-request', () => {
-		open = false;
-		win.set_visible(false);
-		return true;
-	});
-
-	if (Gtk.EventControllerKey) {
-		const key = new Gtk.EventControllerKey();
-		key.connect('key-pressed', (_c: any, keyval: number) => {
-			if (keyval === (Gdk?.KEY_Escape ?? 65307)) {
-				open = false;
-				win?.set_visible(false);
-				return true;
-			}
-			return false;
-		});
-		win.add_controller(key);
-	}
-	return win;
+export function getMaterialGlassController(): MaterialGlassStageController {
+	if (!stage) stage = createMaterialGlassStageController();
+	return stage;
 }
 
-function setOpen(next: boolean): void {
+export function isMaterialGlassOpen(): boolean {
+	return open;
+}
+
+export function setMaterialGlassOpen(next: boolean): void {
 	open = next;
-	const w = ensureWindow();
-	if (!w) return;
-	w.set_visible(next);
-	if (next) w.present?.();
+	for (const fn of listeners) fn(open);
+}
+
+export function subscribeMaterialGlassOpen(fn: (open: boolean) => void): () => void {
+	listeners.add(fn);
+	return () => {
+		listeners.delete(fn);
+	};
 }
 
 export const materialGlassModule: ModuleBehavior = {
+	surfaces: {
+		overlay: () => import('./MaterialGlassOverlay.svelte').then((m) => m.default)
+	},
 	start(ctx: ModuleContext) {
 		slot.set(ctx);
 		return () => {
 			stage?.dispose();
 			stage = null;
-			try {
-				win?.destroy?.();
-			} catch {
-				// ignore
-			}
-			win = null;
-			open = false;
+			setMaterialGlassOpen(false);
+			listeners.clear();
 			slot.set(null);
 		};
 	},
 	ipc: () => ({
 		toggle() {
-			setOpen(!open);
-			return { ok: true, open, ...(stage?.getState() ?? {}) };
+			setMaterialGlassOpen(!open);
+			return { ok: true, open, ...getMaterialGlassController().getState() };
 		},
 		show() {
-			setOpen(true);
-			return { ok: true, open, ...(stage?.getState() ?? {}) };
+			setMaterialGlassOpen(true);
+			return { ok: true, open, ...getMaterialGlassController().getState() };
 		},
 		hide() {
-			setOpen(false);
-			return { ok: true, open, ...(stage?.getState() ?? {}) };
+			setMaterialGlassOpen(false);
+			return { ok: true, open, ...getMaterialGlassController().getState() };
 		},
 		scene(args?: any) {
 			const name = typeof args === 'string' ? args : args?.[0];
 			const next: MaterialGlassScene = name === 'media' ? 'media' : 'toolbar';
-			if (!stage) ensureWindow();
-			stage?.setScene(next);
-			return { ok: true, open, ...(stage?.getState() ?? {}) };
+			const ctrl = getMaterialGlassController();
+			ctrl.setScene(next);
+			return { ok: true, open, ...ctrl.getState() };
 		},
 		backdrop(args?: any) {
 			const mode = typeof args === 'string' ? args : args?.[0];
 			const next: MaterialGlassBackdrop = mode === 'dots' ? 'dots' : 'scene';
-			if (!stage) ensureWindow();
-			stage?.setBackdrop(next);
-			return { ok: true, open, ...(stage?.getState() ?? {}) };
+			const ctrl = getMaterialGlassController();
+			ctrl.setBackdrop(next);
+			return { ok: true, open, ...ctrl.getState() };
 		},
 		tab(args?: any) {
 			const idx = typeof args === 'string' || typeof args === 'number' ? args : args?.[0];
-			if (!stage) ensureWindow();
-			stage?.selectTab(Number(idx ?? 0) || 0);
-			return { ok: true, open, ...(stage?.getState() ?? {}) };
+			const ctrl = getMaterialGlassController();
+			ctrl.selectTab(Number(idx ?? 0) || 0);
+			return { ok: true, open, ...ctrl.getState() };
 		},
 		play() {
-			if (!stage) ensureWindow();
-			stage?.togglePlay();
-			return { ok: true, open, ...(stage?.getState() ?? {}) };
+			const ctrl = getMaterialGlassController();
+			ctrl.togglePlay();
+			return { ok: true, open, ...ctrl.getState() };
 		},
 		status() {
-			return { ok: true, open, ...(stage?.getState() ?? {}) };
+			return { ok: true, open, ...getMaterialGlassController().getState() };
 		}
 	})
 };

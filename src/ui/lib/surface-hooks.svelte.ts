@@ -8,7 +8,7 @@
 import type { ModuleContext } from '#host';
 import { announce } from './a11y.ts';
 import { popoverMaxBodyHeight } from './popover-metrics.ts';
-import { copyToClipboard, MonitorQuery, type MonitorSnapshot } from './surface.ts';
+import { copyToClipboard, MonitorQuery, SignalScope, type MonitorSnapshot } from './surface.ts';
 
 export interface DeferredReadyHandle {
 	readonly ready: boolean;
@@ -32,10 +32,11 @@ export function useDeferredReady(
 			ready = true;
 			return;
 		}
-		const tid = setTimeout(() => {
+		const scope = new SignalScope();
+		scope.timeout(delayMs, () => {
 			ready = true;
-		}, delayMs);
-		return () => clearTimeout(tid);
+		});
+		return () => scope.dispose();
 	});
 	return {
 		get ready() {
@@ -66,13 +67,12 @@ export interface CopyFeedbackHandle {
 export function useCopyFeedback(resetMs = 1600): CopyFeedbackHandle {
 	let copiedId = $state<string | null>(null);
 	let copiedValue = $state<string | null>(null);
-	let timer: ReturnType<typeof setTimeout> | null = null;
+	const scope = new SignalScope();
+	let cancelReset: (() => void) | null = null;
 
 	function clear(): void {
-		if (timer !== null) {
-			clearTimeout(timer);
-			timer = null;
-		}
+		cancelReset?.();
+		cancelReset = null;
 		copiedId = null;
 		copiedValue = null;
 	}
@@ -82,11 +82,11 @@ export function useCopyFeedback(resetMs = 1600): CopyFeedbackHandle {
 		copiedId = id ?? value;
 		copiedValue = value;
 		if (resetMs > 0) {
-			timer = setTimeout(() => {
-				timer = null;
+			cancelReset = scope.timeout(resetMs, () => {
+				cancelReset = null;
 				copiedId = null;
 				copiedValue = null;
-			}, resetMs);
+			});
 		}
 	}
 
@@ -98,7 +98,10 @@ export function useCopyFeedback(resetMs = 1600): CopyFeedbackHandle {
 		}
 	}
 
-	$effect(() => () => clear());
+	$effect(() => () => {
+		clear();
+		scope.dispose();
+	});
 
 	return {
 		get copied() {

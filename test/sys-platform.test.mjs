@@ -55,6 +55,12 @@ async function loadTsModule(relPath) {
 									this.#cleanups.push(() => target?.disconnect?.(id));
 								}
 								add(fn) { this.#cleanups.push(fn); }
+								timeout(ms, fn) {
+									const id = setTimeout(() => { fn(); }, ms);
+									const cancel = () => clearTimeout(id);
+									this.#cleanups.push(cancel);
+									return cancel;
+								}
 								dispose() {
 									while (this.#cleanups.length > 0) {
 										try { this.#cleanups.pop()(); } catch {}

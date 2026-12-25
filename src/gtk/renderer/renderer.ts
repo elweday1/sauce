@@ -13,6 +13,8 @@ import { createRenderer } from 'svelte/renderer';
 // eslint-disable-next-line svelte/no-svelte-internal -- live active_effect binding for hoisted drop-in ESM bridge
 import { active_effect } from 'svelte/internal/client';
 import { getGI } from '../runtime/gi.js';
+import { logGtkError } from '../runtime/log.js';
+import { getOrigPopoverPopdown } from './disposers.js';
 import { gtkBackend } from './gtk-backend.js';
 import { CLASS_ATTR_KEYS, normalizeStaticGtkProp } from './hoist-transform.js';
 import {
@@ -152,7 +154,7 @@ function teardownSubtree(node: GtkChildNode): void {
 			try {
 				fn();
 			} catch (err) {
-				console.error('[svelte-gjs] Error in setup cleanup:', err);
+				logGtkError('svelte-gjs', 'Error in setup cleanup:', err);
 			}
 		}
 
@@ -162,7 +164,7 @@ function teardownSubtree(node: GtkChildNode): void {
 			if (node.tag === 'popover' || node.tag === 'popovermenu' || node.tag === 'popover-menu') {
 				try {
 					if (node.widget?.get_visible?.() && node.widget?.get_parent?.()) {
-						const origPopdown = node.widget.__svelteOrigPopdown;
+						const origPopdown = getOrigPopoverPopdown(node.widget);
 						if (typeof origPopdown === 'function') {
 							origPopdown();
 						} else {

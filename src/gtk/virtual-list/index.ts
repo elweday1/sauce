@@ -6,6 +6,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { logGtkError } from '../runtime/log.js';
 import { SignalScope } from '../runtime/signal-scope.js';
 import { registerWidgetDisposer } from '../renderer/disposers.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
@@ -303,7 +304,7 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 					}
 					listItem.set_child?.(row);
 				} catch (err) {
-					console.error('[svelte-gjs/virtual-list] createRow failed:', err);
+					logGtkError('svelte-gjs/virtual-list', 'createRow failed:', err);
 				}
 			});
 
@@ -318,7 +319,7 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 					try {
 						st.options.bindRow(row, item, pos);
 					} catch (err) {
-						console.error('[svelte-gjs/virtual-list] bindRow failed:', err);
+						logGtkError('svelte-gjs/virtual-list', 'bindRow failed:', err);
 					}
 				}
 			});
@@ -459,7 +460,7 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 							try {
 								state.options.bindRow(row, nextItem, pos);
 							} catch (err) {
-								console.error('[svelte-gjs/virtual-list] bindRow failed:', err);
+								logGtkError('svelte-gjs/virtual-list', 'bindRow failed:', err);
 							}
 						}
 					}

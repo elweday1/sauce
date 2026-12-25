@@ -26,6 +26,7 @@ import {
 	getEnv,
 	getUserConfigDir,
 	getUserStateDir,
+	logHostWarn,
 	readJsonFileSync,
 	readTextFileSync,
 	watchHostPath,
@@ -305,7 +306,7 @@ export class HostThemeManager {
 		this.mode = options.mode;
 		this.initialAutoWallpaperTheme = Boolean(options.initialAutoWallpaperTheme);
 		this.syncOnStart = Boolean(options.syncOnStart);
-		this.onWarn = options.onWarn ?? ((msg) => console.warn(`[shell/theme] ${msg}`));
+		this.onWarn = options.onWarn ?? ((msg) => logHostWarn('shell/theme', msg));
 
 		if (options.syncTargets) {
 			for (const target of options.syncTargets) {

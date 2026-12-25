@@ -128,9 +128,10 @@ export function createModalTransition(
 	const sxSpring: SpringState = { value: 1, velocity: 0 };
 	const sySpring: SpringState = { value: 1, velocity: 0 };
 	let activeMorphOrigin: { x: number; y: number } | null = null;
-	let closeAnimTimer: ReturnType<typeof setTimeout> | null = null;
-	let closeBlurTimer: ReturnType<typeof setTimeout> | null = null;
-	let enterFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+	const timerScope = new SignalScope();
+	let cancelCloseAnim: (() => void) | null = null;
+	let cancelCloseBlur: (() => void) | null = null;
+	let cancelEnterFallback: (() => void) | null = null;
 
 	function stopSpringTick() {
 		if (springTickId !== null && stageWidget) {
@@ -316,18 +317,12 @@ export function createModalTransition(
 	function clearTimers() {
 		stopAlphaTick();
 		stopSpringTick();
-		if (closeAnimTimer) {
-			clearTimeout(closeAnimTimer);
-			closeAnimTimer = null;
-		}
-		if (closeBlurTimer) {
-			clearTimeout(closeBlurTimer);
-			closeBlurTimer = null;
-		}
-		if (enterFallbackTimer) {
-			clearTimeout(enterFallbackTimer);
-			enterFallbackTimer = null;
-		}
+		cancelCloseAnim?.();
+		cancelCloseAnim = null;
+		cancelCloseBlur?.();
+		cancelCloseBlur = null;
+		cancelEnterFallback?.();
+		cancelEnterFallback = null;
 	}
 
 	function syncOpen(open: boolean) {
@@ -433,14 +428,14 @@ export function createModalTransition(
 				}
 				if (skipAlphaFade) {
 					if (alphaDriver) setDriverAlpha(1);
-					closeAnimTimer = setTimeout(() => {
-						closeAnimTimer = null;
+					cancelCloseAnim = timerScope.timeout(scaledExitMs, () => {
+						cancelCloseAnim = null;
 						stopAlphaTick();
 						stopSpringTick();
 						callbacks.setWindowVisible(false);
 						callbacks.setClosing(false);
 						options.onHidden?.();
-					}, scaledExitMs);
+					});
 				} else if (alphaDriver) {
 					// Smooth GPU-synchronized surface + m3-glass.glsl fade via wp_alpha_modifier_v1
 					const startA = currentAlpha > 0 ? currentAlpha : 1;
@@ -448,17 +443,17 @@ export function createModalTransition(
 					const propExitBase = Math.max(35, Math.round(baseExitMs * remFraction));
 					const propExitScaled = scaleDuration(propExitBase);
 					animateCompositorAlpha(startA, 0, propExitBase, true);
-					closeAnimTimer = setTimeout(() => {
-						closeAnimTimer = null;
+					cancelCloseAnim = timerScope.timeout(propExitScaled, () => {
+						cancelCloseAnim = null;
 						stopAlphaTick();
 						stopSpringTick();
 						callbacks.setWindowVisible(false);
 						callbacks.setClosing(false);
 						options.onHidden?.();
-					}, propExitScaled);
+					});
 				} else {
-					closeBlurTimer = setTimeout(() => {
-						closeBlurTimer = null;
+					cancelCloseBlur = timerScope.timeout(scaledBlurMs, () => {
+						cancelCloseBlur = null;
 						if (callbacks.getClosing()) {
 							try {
 								dialogWidget?.set_opacity?.(0);
@@ -466,15 +461,15 @@ export function createModalTransition(
 								// ignore
 							}
 						}
-					}, scaledBlurMs);
-					closeAnimTimer = setTimeout(() => {
-						closeAnimTimer = null;
+					});
+					cancelCloseAnim = timerScope.timeout(scaledExitMs, () => {
+						cancelCloseAnim = null;
 						stopAlphaTick();
 						stopSpringTick();
 						callbacks.setWindowVisible(false);
 						callbacks.setClosing(false);
 						options.onHidden?.();
-					}, scaledExitMs);
+					});
 				}
 			}
 		}
@@ -556,10 +551,8 @@ export function createModalTransition(
 					// ignore
 				}
 			}
-			if (enterFallbackTimer) {
-				clearTimeout(enterFallbackTimer);
-				enterFallbackTimer = null;
-			}
+			cancelEnterFallback?.();
+			cancelEnterFallback = null;
 		};
 
 		const commitEnter = () => {
@@ -612,7 +605,7 @@ export function createModalTransition(
 					return GLib?.SOURCE_CONTINUE ?? true;
 				});
 			}
-			enterFallbackTimer = setTimeout(commitEnter, 48);
+			cancelEnterFallback = scope.timeout(48, commitEnter);
 		};
 
 		scope.connect(win, 'map', scheduleEnter);
@@ -646,6 +639,7 @@ export function createModalTransition(
 		dispose: () => {
 			disposed = true;
 			clearTimers();
+			timerScope.dispose();
 		}
 	};
 }

@@ -33,7 +33,7 @@
 		resolveSourceCategory,
 		resolveSourceIcon,
 		type AudioInputConfig
-	} from './index.ts';
+	} from './audio-input.ts';
 
 	let {
 		ctx,

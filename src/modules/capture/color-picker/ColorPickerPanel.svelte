@@ -25,7 +25,7 @@
 		recordPickedColor,
 		wcagGrade,
 		type ColorPickerModuleConfig
-	} from './index.ts';
+	} from './color-picker.ts';
 
 	let {
 		presentation = 'subpage',

@@ -10,7 +10,7 @@
 
 import { env, paths } from '#sys/desktop';
 import { existsSync, readTextSync, remove, writeTextSync } from '#sys/fs';
-import { exec, which, execAsync } from '#sys/process';
+import { which, execAsync } from '#sys/process';
 import { findBlockBodySpans, parseKdlWithIncludes } from './kdl.ts';
 import {
 	buildInputKdl,

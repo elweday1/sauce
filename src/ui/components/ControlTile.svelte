@@ -67,17 +67,16 @@
 	let dragging = $state(false);
 	let localPopOpen = $state(false);
 	let popoverWidget: any = null;
-	let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+	const timerScope = new SignalScope();
+	let cancelLongPress: (() => void) | null = null;
 	let longPressTriggered = false;
 
 	const closeLocalPopover = () => (popoverWidget?.popdown ? popoverWidget.popdown() : (localPopOpen = false));
 	const toggleLocalPopover = () => (localPopOpen && popoverWidget ? popoverWidget.popdown?.() : (localPopOpen = true));
 
 	function clearLongPress(): void {
-		if (longPressTimer !== null) {
-			clearTimeout(longPressTimer);
-			longPressTimer = null;
-		}
+		cancelLongPress?.();
+		cancelLongPress = null;
 	}
 
 	const effectiveExpand = $derived(onExpand ?? (panel ? toggleLocalPopover : undefined));
@@ -88,11 +87,11 @@
 		longPressTriggered = false;
 		clearLongPress();
 		if (!effectiveExpand) return;
-		longPressTimer = setTimeout(() => {
-			longPressTimer = null;
+		cancelLongPress = timerScope.timeout(480, () => {
+			cancelLongPress = null;
 			longPressTriggered = true;
 			effectiveExpand();
-		}, 480);
+		});
 	}
 
 	function handleIconClick(): void {
@@ -104,7 +103,10 @@
 		(onAction ?? effectiveExpand)?.();
 	}
 
-	onDestroy(() => clearLongPress());
+	onDestroy(() => {
+		clearLongPress();
+		timerScope.dispose();
+	});
 
 	const isCapsule = $derived(desktopStyle.getToken<string>('indicator.form', 'capsule') === 'capsule');
 	const toneClass = $derived(tone ? `tone-${tone}` : '');

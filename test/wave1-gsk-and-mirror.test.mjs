@@ -164,9 +164,9 @@ test('2. Migrated Wave 1 controls & media components have zero Cairo, zero <draw
 	const gskMigrated = [
 		'src/ui/components/Slider.svelte',
 		'src/ui/components/TileFillMeter.svelte',
-		'src/modules/media/MediaVisualizer.svelte',
+		'src/ui/components/AudioVisualizer.svelte',
 		'src/modules/media/MediaSeekbar.svelte',
-		'src/modules/applets/audio-input/AudioInputPanel.svelte'
+		'src/modules/audio/input/AudioInputPanel.svelte'
 	];
 
 	for (const rel of gskMigrated) {
@@ -183,7 +183,11 @@ test('2. Migrated Wave 1 controls & media components have zero Cairo, zero <draw
 			`${rel} must not use <drawingarea>`
 		);
 		assert.match(text, /<gsk-canvas\b/, `${rel} must render via <gsk-canvas>`);
-		assert.match(text, /\bsetGskSnapshotFunc\b/, `${rel} must use setGskSnapshotFunc`);
+		assert.match(
+			text,
+			/\b(setGskSnapshotFunc|createGskCanvasController)\b/,
+			`${rel} must use setGskSnapshotFunc or createGskCanvasController`
+		);
 	}
 
 	const slider = readRel('src/ui/components/Slider.svelte');
@@ -194,7 +198,7 @@ test('2. Migrated Wave 1 controls & media components have zero Cairo, zero <draw
 	const moduleFiles = [
 		'src/modules/media/MediaVisualizer.svelte',
 		'src/modules/media/MediaSeekbar.svelte',
-		'src/modules/applets/audio-input/AudioInputPanel.svelte',
+		'src/modules/audio/input/AudioInputPanel.svelte',
 		'src/modules/dash/DashPanel.svelte'
 	];
 

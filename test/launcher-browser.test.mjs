@@ -31,6 +31,9 @@ async function loadTestBundle(stateDir) {
 					notificationsDaemonModule,
 					updateQuietSources
 				} from './src/modules/notifications/daemon-provider.svelte.ts';
+				export {
+					createBrowserLauncherProvider
+				} from './src/modules/browser/launcher-provider.ts';
 			`,
 			resolveDir: root,
 			loader: 'ts',
@@ -53,7 +56,7 @@ async function loadTestBundle(stateDir) {
 						loader: 'js'
 					}));
 
-					build.onResolve({ filter: /^#sys\/(fs|types)$/ }, (args) => ({
+					build.onResolve({ filter: /^#sys\/(fs|types|app-identity)$/ }, (args) => ({
 						path: path.join(root, `src/sys/${args.path.slice('#sys/'.length)}.ts`)
 					}));
 
@@ -168,6 +171,10 @@ async function loadTestBundle(stateDir) {
 						loader: 'js'
 					}));
 
+					build.onResolve({ filter: /^#ui\/lib\/(math-eval|emoji-data)(\.ts)?$/ }, (args) => {
+						const sub = args.path.replace(/^#ui\//, '').replace(/(\.ts)?$/, '.ts');
+						return { path: path.join(root, 'src', 'ui', sub) };
+					});
 					build.onResolve({ filter: /^#ui(\/.*)?$/ }, () => ({
 						path: '#ui',
 						namespace: 'stub-ui'
@@ -180,6 +187,8 @@ async function loadTestBundle(stateDir) {
 							export function scaleImage() { return null; }
 							export function launchDesktopApp() { return false; }
 							export function openUriInAppScope() { return false; }
+							export function registerGlance() { return () => {}; }
+							export function getLayerOverride() { return null; }
 							export function spawnInAppScope() {
 								globalThis.__SUBPROCESS_CALLS__ = (globalThis.__SUBPROCESS_CALLS__ || 0) + 1;
 								return false;
@@ -548,6 +557,11 @@ test('3. Unified browser provider covers URLs, tabs (with existsSync icons & Ctr
 	const ctx = createMockCtx({ browser: mockBrowser }, { gnomeSearch: false });
 	const svc = mod.createUnifiedLauncher(ctx);
 	await svc.start();
+	const unsubBrowserProvider = svc.registerProvider(
+		mod.createBrowserLauncherProvider(mockBrowser, {
+			closeLauncher: () => ctx.emit('launcher:close')
+		})
+	);
 	try {
 		// Disconnected browser yields zero browser results and zero RPCs
 		const disconnectedRes = await svc.query('t:svelte');
@@ -582,7 +596,7 @@ test('3. Unified browser provider covers URLs, tabs (with existsSync icons & Ctr
 		const radioTab = tabsRes.find((r) => r.id === 'browser-tab:12');
 		const mutedTab = tabsRes.find((r) => r.id === 'browser-tab:13');
 		assert.ok(svelteTab && radioTab && mutedTab);
-		assert.equal(svelteTab.subtitle, 'Svelte · svelte.dev');
+		assert.equal(svelteTab.subtitle, 'svelte.dev/docs');
 		assert.equal(svelteTab.icon, existingFavicon);
 		assert.equal(radioTab.icon, undefined, 'missing iconPath must not be exposed as icon');
 		assert.equal(radioTab.irIcon, 'Globe');
@@ -627,7 +641,7 @@ test('3. Unified browser provider covers URLs, tabs (with existsSync icons & Ctr
 		const [abortedRes, histRes] = await Promise.all([abortedPromise, activePromise]);
 		assert.deepEqual(abortedRes, []);
 		assert.deepEqual(historyQueries, ['tokio'], 'superseded history query must abort before hitting searchHistory');
-		assert.deepEqual(calls.at(-1), ['searchHistory', 'tokio', 12]);
+		assert.deepEqual(calls.at(-1), ['searchHistory', 'tokio', 40]);
 		const histItem = histRes.find((r) => r.id === 'browser-hist:hist-1');
 		assert.ok(histItem);
 		const histActions = flattenPanel(histItem.actionPanel);
@@ -665,6 +679,7 @@ test('3. Unified browser provider covers URLs, tabs (with existsSync icons & Ctr
 		await dlActions.find((a) => a.title === 'Cancel Download').onAction();
 		assert.deepEqual(calls.at(-1), ['downloadAction', 202, 'cancel']);
 	} finally {
+		unsubBrowserProvider();
 		svc.stop();
 	}
 });

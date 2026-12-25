@@ -79,8 +79,7 @@
 	{dialogWidth}
 	onHidden={() => evictThumbnailCache()}
 >
-	{#snippet children()}
-		<centerbox>
+	<centerbox>
 			<box type="start" spacing={9} valign="center">
 				<MatIcon name="wallpaper" size={24} class="shell-primary-icon" />
 				<box orientation="vertical" spacing={0} valign="center">
@@ -116,5 +115,4 @@
 			columns={dialogWidth < 440 ? 2 : 3}
 			gridHeight={310}
 		/>
-	{/snippet}
 </OverlayShell>

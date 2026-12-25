@@ -195,8 +195,7 @@
 		}
 	}}
 >
-	{#snippet children()}
-		<!-- Header -->
+	<!-- Header -->
 		<centerbox>
 			<box type="start" spacing={10} valign="center">
 				<box class="kh-icon-badge" width-request={34} height-request={34} hexpand={false} vexpand={false} halign="center" valign="center">
@@ -366,5 +365,4 @@
 			</label>
 			<label type="end" class="shell-pop-sub">Esc Dismiss</label>
 		</centerbox>
-	{/snippet}
 </OverlayShell>

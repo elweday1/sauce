@@ -11,6 +11,7 @@
 	import type { Snippet } from 'svelte';
 	import { announce } from '../lib/a11y.ts';
 	import { setup } from '../lib/surface.ts';
+	import { logUiError } from '../lib/log.ts';
 	import { blurTarget } from '../lib/theme.ts';
 	import { applyA11yToWindow } from '../lib/a11y-state.ts';
 	import MatIcon from './Icon.svelte';
@@ -97,7 +98,7 @@
 
 	function handleBoundaryError(err: unknown): void {
 		dismissed = false;
-		console.error(`[shell] Isolated error in ${name}:`, err);
+		logUiError('shell', `Isolated error in ${name}:`, err);
 		onerror?.(err);
 	}
 

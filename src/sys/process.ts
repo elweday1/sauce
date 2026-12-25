@@ -212,6 +212,7 @@ function createGjsProcessAdapter(): ProcessAdapter {
 					opts?.signal?.addEventListener('abort', onAbort, { once: true });
 
 					if (opts?.timeoutMs !== undefined && opts.timeoutMs > 0) {
+						// sauce-lint-allow core/no-raw-js-timers: subprocess timeout tracked in timeoutId and cleared in cleanup()/catch
 						timeoutId = setTimeout(() => {
 							timedOut = true;
 							try {
@@ -469,6 +470,7 @@ function createNodeProcessAdapter(): ProcessAdapter {
 				opts?.signal?.addEventListener('abort', onAbort, { once: true });
 
 				if (opts?.timeoutMs !== undefined && opts.timeoutMs > 0) {
+					// sauce-lint-allow core/no-raw-js-timers: Node subprocess timeout tracked in timer and cleared in cleanup()
 					timer = setTimeout(() => {
 						timedOut = true;
 						try {
