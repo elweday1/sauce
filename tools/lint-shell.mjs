@@ -63,6 +63,7 @@ function isModuleTypeExportPath(relPath) {
 function getLayer(relPath) {
 	if (relPath === 'src/main.ts' || relPath === 'src/HostApp.svelte') return 'root';
 	if (relPath.startsWith('src/gtk/')) return 'gtk';
+	if (relPath.startsWith('src/sys/')) return 'sys';
 	if (relPath.startsWith('src/host/')) return 'host';
 	if (relPath.startsWith('src/ui/')) return 'ui';
 	if (relPath.startsWith('src/settings/')) return 'settings';
@@ -510,7 +511,8 @@ export async function runShellLinter(targets = [], opts = {}) {
 	// Forbidden upward-import patterns by layer
 	const LAYER_IMPORT_BANS = {
 		root: [/#modules\/catalog\b/],
-		gtk: [/#host\b/, /#ui\b/, /#modules\b/, /\.\.\/(?:host|ui|modules)\//],
+		gtk: [/#sys\b/, /#host\b/, /#ui\b/, /#modules\b/, /\.\.\/(?:sys|host|ui|modules)\//],
+		sys: [/#host\b/, /#ui\b/, /#modules\b/, /\.\.\/(?:host|ui|modules)\//],
 		host: [/#modules\b/, /\.\.\/modules\//],
 		ui: [/#modules\b/, /\.\.\/modules\//],
 		kit: [/#modules\b/, /\.\.\/modules\//],
@@ -691,10 +693,11 @@ export async function runShellLinter(targets = [], opts = {}) {
 		const isCoreLayer =
 			layer === 'host' ||
 			layer === 'gtk' ||
+			layer === 'sys' ||
 			layer === 'ui' ||
 			layer === 'core-c' ||
 			layer === 'root' ||
-			(layer === 'tools' && rel !== 'tools/lint-shell.mjs');
+			(layer === 'tools' && rel !== 'tools/lint-shell.mjs' && rel !== 'tools/lint-core.mjs');
 
 		if (isCoreLayer) {
 			for (const helper of helperNames) {
@@ -724,7 +727,13 @@ export async function runShellLinter(targets = [], opts = {}) {
 				const re = new RegExp(`(['"\`]${esc}['"\`]|--${esc}\\b)`);
 				const match = re.exec(sourceForIsoCheck);
 				if (match) {
-					if (rel === 'src/gtk/layer-shell/index.ts') continue;
+					if (
+						rel === 'src/gtk/layer-shell/index.ts' ||
+						rel.endsWith('-data.ts') ||
+						(rel === 'src/sys/app-identity.ts' && iso === 'browser')
+					) {
+						continue;
+					}
 					issues.push({
 						severity: 'error',
 						rule: 'architecture/opaque-core',

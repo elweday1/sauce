@@ -1,5 +1,9 @@
 <script module lang="ts">
 	let nextOverlayShellId = 0;
+	function allocOverlayShellId(): number {
+		nextOverlayShellId += 1;
+		return nextOverlayShellId;
+	}
 </script>
 
 <script lang="ts">
@@ -100,7 +104,12 @@
 	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 	const layerSpec = $derived(resolveLayer(`modal.${namespace}`, { durationMs: enterDurationMs }));
 	const resolvedMotion = $derived(
-		resolveLayerTransitionOptions(layerSpec, enterDurationMs, exitDurationMs, spring)
+		resolveLayerTransitionOptions(
+			layerSpec,
+			enterDurationMs,
+			exitDurationMs,
+			spring as boolean | Record<string, unknown>
+		)
 	);
 
 	let mounted = $state(false);
@@ -133,7 +142,7 @@
 	});
 
 	const dismissPolicy = createDismissPolicy({
-		id: `overlay-shell:${++nextOverlayShellId}`,
+		id: `overlay-shell:${allocOverlayShellId()}`,
 		onDismiss: () => onClose()
 	});
 
@@ -187,10 +196,11 @@
 	});
 	let winCleanups: Array<() => void> = [];
 	function handleWindowBind(w: any | null): void {
+		const hadCleanups = winCleanups.length > 0;
 		for (const fn of winCleanups) fn();
 		winCleanups = [];
 		if (!w) {
-			onWindowBind?.(null);
+			if (!hadCleanups) onWindowBind?.(null);
 			return;
 		}
 		for (const attach of [attachWindow, attachEscape]) {

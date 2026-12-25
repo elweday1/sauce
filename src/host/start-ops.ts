@@ -2,7 +2,8 @@ import {
 	fileExistsSync,
 	getEnv,
 	getHostGI,
-	readTextFileSync
+	readTextFileSync,
+	writeTextFileAsync
 } from './env.ts';
 import {
 	parseSettingSegments
@@ -293,12 +294,28 @@ export async function start(this: ShellHost): Promise<void> {
 				}
 				const Gio = getHostGI('Gio', '2.0');
 				const GLib = getHostGI('GLib', '2.0');
-				if (!Gio?.Subprocess || !GLib?.mkdir_with_parents || !GLib?.file_set_contents) {
+				if (!Gio?.Subprocess || !GLib?.mkdir_with_parents) {
 					throw new Error('Filesystem fork requires GJS Gio/GLib runtime.');
 				}
 				GLib.mkdir_with_parents(targetRoot, 0o755);
-				const proc = Gio.Subprocess.new(['cp', '-r', sourceDir, targetDir], Gio.SubprocessFlags.NONE);
-				if (!proc.wait_check(null)) {
+				const proc = Gio.Subprocess.new(
+					['cp', '-r', sourceDir, targetDir],
+					Gio.SubprocessFlags.STDERR_PIPE ?? Gio.SubprocessFlags.NONE
+				);
+				const copied = await new Promise<boolean>((resolve, reject) => {
+					if (typeof proc.wait_check_async === 'function') {
+						proc.wait_check_async(null, (p: any, res: any) => {
+							try {
+								resolve(Boolean(p.wait_check_finish(res)));
+							} catch (err) {
+								reject(err);
+							}
+						});
+					} else {
+						reject(new Error('Gio.Subprocess.wait_check_async is unavailable.'));
+					}
+				});
+				if (!copied) {
 					throw new Error(`Failed to copy "${sourceDir}" to "${targetDir}".`);
 				}
 				const manifestPath = `${targetDir}/manifest.json`;
@@ -311,7 +328,10 @@ export async function start(this: ShellHost): Promise<void> {
 						: {})
 				};
 				manifestObj.forkedFrom = forkedFrom;
-				GLib.file_set_contents(manifestPath, JSON.stringify(manifestObj, null, '\t') + '\n');
+				const wrote = await writeTextFileAsync(manifestPath, JSON.stringify(manifestObj, null, '\t') + '\n');
+				if (!wrote) {
+					throw new Error(`Failed writing forked manifest at "${manifestPath}".`);
+				}
 				this.loader.invalidateCache();
 				return { forked: true, id: cleanId, sourceDir, targetDir, forkedFrom };
 			},

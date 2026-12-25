@@ -458,6 +458,14 @@ export function startSauceCoreWorker(): boolean {
 		);
 	});
 
+	const handleTermSignal = () => {
+		void enqueueLifecycle(() => shutdownAll()).finally(() => {
+			process.exit(0);
+		});
+	};
+	process.on('SIGTERM', handleTermSignal);
+	process.on('SIGINT', handleTermSignal);
+
 	const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 	rl.on('line', (raw) => {
 		const line = raw.trim();
@@ -468,7 +476,11 @@ export function startSauceCoreWorker(): boolean {
 		} catch {
 			return;
 		}
-		void handleFrame(parsed);
+		void handleFrame(parsed).catch((err) => {
+			process.stderr.write(
+				`[sauce-core] handleFrame error: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`
+			);
+		});
 	});
 
 	rl.on('close', () => {

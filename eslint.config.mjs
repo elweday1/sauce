@@ -88,6 +88,22 @@ export default tseslint.config(
 		}
 	},
 	{
+		files: [
+			'src/gtk/**/*.{ts,js,svelte}',
+			'src/host/**/*.{ts,js,svelte}',
+			'src/sys/**/*.{ts,js,svelte}',
+			'src/ui/**/*.{ts,js,svelte}',
+			'src/HostApp.svelte'
+		],
+		rules: {
+			'svelte/require-each-key': 'error',
+			'svelte/no-unused-svelte-ignore': 'error',
+			'no-eval': 'error',
+			'no-implied-eval': 'error',
+			'no-new-func': 'error'
+		}
+	},
+	{
 		files: ['**/*.mjs', 'eslint.config.mjs', 'svelte.config.js'],
 		languageOptions: {
 			globals: {

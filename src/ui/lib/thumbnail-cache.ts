@@ -6,7 +6,7 @@
  */
 
 import { getCacheDir, getGI } from '#gtk';
-import { probeImageFileSize, wrapImageHandle, type ImageHandle } from './image.ts';
+import { probeImageFileSize, releaseImage, wrapImageHandle, type ImageHandle } from './image.ts';
 
 export interface ThumbnailRequestOptions {
 	/** Aspect-fill center crop to exact `(width, height)` dimensions (default `false` = aspect-fit). */
@@ -150,7 +150,11 @@ interface InFlightJob {
 	waiters: Set<symbol>;
 }
 
-const memoryLru = createLruCache<any>({ maxEntries: MAX_LRU_ENTRIES, maxBytes: MAX_LRU_BYTES });
+const memoryLru = createLruCache<{ pb: any; handle: ImageHandle }>({
+	maxEntries: MAX_LRU_ENTRIES,
+	maxBytes: MAX_LRU_BYTES,
+	onEvict: (entry) => releaseImage(entry.handle)
+});
 const workerPool = createAsyncSemaphore(MAX_CONCURRENT_DECODES);
 const inFlight = new Map<string, InFlightJob>();
 
@@ -199,7 +203,7 @@ function estimatePixbufBytes(pixbuf: any): { pixels: number; bytes: number } {
 function touchLru(key: string, pixbuf: any): void {
 	const { pixels, bytes } = estimatePixbufBytes(pixbuf);
 	if (pixels > MAX_CACHEABLE_PIXELS || bytes > MAX_LRU_BYTES / 2) return;
-	memoryLru.set(key, pixbuf, bytes);
+	memoryLru.set(key, { pb: pixbuf, handle: wrapImageHandle(pixbuf) }, bytes);
 }
 
 function queryMtimeAsync(Gio: any, GLib: any, file: any, cancellable: any): Promise<number> {
@@ -574,7 +578,7 @@ export async function requestThumbnail(
 	if (!normalized || targetW <= 0 || targetH <= 0) return null;
 
 	const baseKey = `${normalized}@${targetW}x${targetH}:${crop ? 'c' : 'f'}:b${blur}`;
-	const memHit = memoryLru.peek(baseKey);
+	const memHit = memoryLru.peek(baseKey)?.pb ?? null;
 	if (memHit) return memHit;
 
 	const existing = inFlight.get(baseKey);
@@ -616,7 +620,7 @@ export async function requestThumbnail(
 
 		let decoded: any;
 		try {
-			const { decodeW, decodeH } = await computeCoverDecodeSize(GdkPixbuf, normalized, targetW, targetH, crop);
+			const { decodeW, decodeH } = await computeCoverDecodeSize(GdkPixbuf, normalized, targetW, targetH, crop, options.signal);
 			decoded = await decodeStreamAtScaleAsync(GdkPixbuf, srcStream, decodeW, decodeH, true, internalCancellable);
 		} finally {
 			closeStreamAsync(GLib, srcStream);

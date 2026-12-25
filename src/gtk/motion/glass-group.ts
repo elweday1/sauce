@@ -10,6 +10,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { desktopStyle } from '../reactivity/desktop.js';
 import { getRefreshRateDt, isReducedMotion, scaleSpringDt, stepSpring, type SpringPhysics, type SpringState } from './index.js';
 
@@ -87,6 +88,10 @@ export function readGlassGroupThemeConfig(): GlassGroupThemeConfig {
 			return fallback;
 		}
 	};
+	const numTok = (path: string, fallback: number): number => {
+		const n = Number(tok(path, fallback));
+		return Number.isFinite(n) ? n : fallback;
+	};
 	return {
 		tintAlpha: Number(tok('material.tintAlpha', 0.08)) || 0.08,
 		refraction: Number(tok('material.optics.refraction', 0)) || 0,
@@ -99,14 +104,14 @@ export function readGlassGroupThemeConfig(): GlassGroupThemeConfig {
 		pressCornerAnchors: tok<ReadonlyArray<readonly [number, number]>>('shape.pressCornerAnchors', []),
 		pressScale: Math.max(0.8, Math.min(1.3, Number(tok('motion.press.scale', 1.0)) || 1.0)),
 		neighborShove: Boolean(tok('motion.press.neighborShove', false)),
-		releaseThreshold: Math.max(0, Math.min(1, Number(tok('motion.press.releaseThreshold', 0.75)) ?? 0.75)),
+		releaseThreshold: Math.max(0, Math.min(1, numTok('motion.press.releaseThreshold', 0.75))),
 		actorSpring: tok<GlassSpringSpec>('motion.press.actorSpring', { stiffness: 300, dampingRatio: 0.8 }),
 		reactorSpring: tok<GlassSpringSpec>('motion.press.reactorSpring', { stiffness: 60, dampingRatio: 0.45 }),
 		cornerSpring: tok<GlassSpringSpec>('motion.press.cornerSpring', { stiffness: 600, dampingRatio: 0.8 }),
 		staggerMs: Math.max(0, Number(tok('motion.expand.staggerMs', 0)) || 0),
 		contentFadeFraction: Math.max(0.01, Math.min(1, Number(tok('motion.expand.contentFadeFraction', 0.2)) || 0.2)),
-		shrinkStart: Math.max(0, Math.min(0.99, Number(tok('motion.expand.shrinkStart', 0.35)) ?? 0.35)),
-		widenStart: Math.max(0, Math.min(0.99, Number(tok('motion.expand.widenStart', 0.6)) ?? 0.6)),
+		shrinkStart: Math.max(0, Math.min(0.99, numTok('motion.expand.shrinkStart', 0.35))),
+		widenStart: Math.max(0, Math.min(0.99, numTok('motion.expand.widenStart', 0.6))),
 		outSpring: tok<GlassSpringSpec>('motion.expand.outSpring', { stiffness: 220, dampingRatio: 0.7 }),
 		inSpring: tok<GlassSpringSpec>('motion.expand.inSpring', { stiffness: 220, dampingRatio: 1.0 })
 	};
@@ -435,13 +440,22 @@ export function createGlassGroupController(
 	const ensureTick = () => {
 		if (tickId !== 0 || !tickWidget || typeof tickWidget.add_tick_callback !== 'function') return;
 		tickId = tickWidget.add_tick_callback((_w: any, clock: any) => {
+			if (!tickWidget || tickWidget.in_destruction?.() || tickWidget.get_mapped?.() === false) {
+				tickId = 0;
+				lastUs = 0;
+				return false;
+			}
 			const nowUs = clock?.get_frame_time?.() ?? 0;
-			const dt = lastUs > 0 && nowUs > lastUs ? Math.min(0.05, (nowUs - lastUs) / 1e6) : getRefreshRateDt(tickWidget);
+			const dt =
+				lastUs > 0 && nowUs > lastUs
+					? Math.min(0.05, (nowUs - lastUs) / 1e6)
+					: getRefreshRateDt(clock, nowUs, 0.016);
 			lastUs = nowUs;
 			const moving = stepAll(dt);
 			onFrameCb?.();
 			if (!moving) {
-				stopTick();
+				tickId = 0;
+				lastUs = 0;
 				return false;
 			}
 			return true;
@@ -553,6 +567,7 @@ export function attachGlassGroupPressRow(container: any): () => void {
 		start: Number(c.get_margin_start?.() ?? 0) || 0,
 		end: Number(c.get_margin_end?.() ?? 0) || 0
 	}));
+	const scope = new SignalScope();
 	const gestures: Array<{ widget: any; gesture: any }> = [];
 
 	const applyFrame = () => {
@@ -584,9 +599,9 @@ export function attachGlassGroupPressRow(container: any): () => void {
 		try {
 			const g = new Gtk.GestureClick();
 			g.set_propagation_phase?.(Gtk.PropagationPhase?.CAPTURE ?? 1);
-			g.connect?.('pressed', () => ctrl.press(i));
-			g.connect?.('released', () => ctrl.release());
-			g.connect?.('stopped', () => ctrl.release());
+			scope.connect(g, 'pressed', () => ctrl.press(i));
+			scope.connect(g, 'released', () => ctrl.release());
+			scope.connect(g, 'stopped', () => ctrl.release());
 			c.add_controller?.(g);
 			gestures.push({ widget: c, gesture: g });
 		} catch {
@@ -597,17 +612,16 @@ export function attachGlassGroupPressRow(container: any): () => void {
 	return () => {
 		detachTick();
 		ctrl.dispose();
+		scope.dispose();
 		for (const { widget, gesture } of gestures) {
-			try {
-				widget.remove_controller?.(gesture);
-			} catch {
-				// ignore
-			}
+			safeRemoveController(widget, gesture);
 		}
 		for (let i = 0; i < children.length; i++) {
 			try {
-				children[i].set_margin_start?.(savedMargins[i].start);
-				children[i].set_margin_end?.(savedMargins[i].end);
+				if (!children[i].in_destruction?.()) {
+					children[i].set_margin_start?.(savedMargins[i].start);
+					children[i].set_margin_end?.(savedMargins[i].end);
+				}
 			} catch {
 				// ignore
 			}

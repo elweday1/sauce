@@ -35,7 +35,7 @@ import { runApp } from '../gtk/app.ts';
 import { desktopStyle } from '../gtk/reactivity/desktop.ts';
 import { sanitizePreloadEnv } from '../gtk/layer-shell/index.ts';
 import { createIpcServer, defaultRuntimeSocketPath, type IpcServer } from '../gtk/ipc/index.ts';
-import { SignalScope } from '../gtk/runtime/signal-scope.ts';
+import { safeRemoveSource, SignalScope } from '../gtk/runtime/signal-scope.ts';
 import { writeJsonAtomicAsync } from '../sys/storage.ts';
 import { spawn as sysSpawn, which as sysWhich } from '../sys/process.ts';
 import {
@@ -1151,11 +1151,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			if (targetAt >= idleGcFireAt) {
 				return;
 			}
-			try {
-				GLib.Source.remove(idleGcTimerId);
-			} catch {
-				// ignore stale source
-			}
+			safeRemoveSource(GLib, idleGcTimerId);
 			idleGcTimerId = 0;
 		}
 		idleGcFireAt = targetAt;
@@ -1185,17 +1181,22 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	};
 	lifecycleScope.add(() => {
 		if (idleGcTimerId !== 0) {
-			try {
-				GLib.Source.remove(idleGcTimerId);
-			} catch {
-				// ignore
-			}
+			safeRemoveSource(GLib, idleGcTimerId);
 			idleGcTimerId = 0;
 			idleGcFireAt = 0;
 		}
 	});
 
 	let readyNotified = false;
+	let shuttingDown = false;
+	let stoppingNotified = false;
+	const beginShutdown = () => {
+		shuttingDown = true;
+		if (!stoppingNotified) {
+			stoppingNotified = true;
+			sendSdNotify('STOPPING=1');
+		}
+	};
 	const unsubStarted = host.on('host:started', () => {
 		try {
 			const persisted = applyPersistedA11yOnStartup({ baseFontSizePx: host.config.theme.fontSize });
@@ -1224,6 +1225,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 				void host.css.applyTheme(host.config.theme).catch(() => {});
 			})
 			.finally(() => {
+				if (shuttingDown || lifecycleScope.disposed) return;
 				if (!readyNotified) {
 					readyNotified = true;
 					sendSdNotify('READY=1');
@@ -1340,12 +1342,18 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		props: {
 			host,
 			onShutdown: () => {
-				sendSdNotify('STOPPING=1');
+				beginShutdown();
 				lifecycleScope.dispose();
 			}
 		},
 		argv: [],
 		autoQuitMs: cli.autoQuitMs,
+		shutdownTimeoutMs: 4000,
+		async beforeQuit() {
+			beginShutdown();
+			await host.stop();
+			lifecycleScope.dispose();
+		},
 		onError(err) {
 			console.error('[shell] Unhandled runtime error:', err);
 		},

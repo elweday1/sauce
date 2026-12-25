@@ -8,6 +8,29 @@
 const SHELL_RUNTIME_KEY = '__SHELL_RUNTIME__';
 
 /**
+ * Safely removes a GLib main-loop source ID only if it still exists on the default MainContext,
+ * preventing `GLib-CRITICAL: Source ID ... was not found when attempting to remove it` warnings.
+ */
+export function safeRemoveSource(GLib: any, id: number): void {
+	if (!GLib || !Number.isFinite(id) || id <= 0) return;
+	try {
+		const ctx = GLib.MainContext?.default?.();
+		if (typeof ctx?.find_source_by_id === 'function') {
+			if (!ctx.find_source_by_id(id)) return;
+		}
+		if (typeof GLib.Source?.remove === 'function') {
+			// sauce-lint-allow core/no-raw-glib-source-remove: Layer-1 Node-safe safeRemoveSource primitive
+			GLib.Source.remove(id);
+		} else if (typeof GLib.source_remove === 'function') {
+			// sauce-lint-allow core/no-raw-glib-source-remove: Layer-1 Node-safe safeRemoveSource primitive
+			GLib.source_remove(id);
+		}
+	} catch {
+		// ignore already-removed source
+	}
+}
+
+/**
  * Safely retrieves a GObject Introspection namespace if running in GJS (or via the
  * shared runtime bridge), returning `null` in Node.js or when the typelib is absent.
  */
@@ -210,7 +233,11 @@ export async function writeTextFileAsync(
 			const dir = GLib.path_get_dirname?.(filePath) ?? filePath.slice(0, filePath.lastIndexOf('/'));
 			if (dir) GLib.mkdir_with_parents?.(dir, dirMode);
 			if (dir && isPrivate) {
-				try { Gio.File.new_for_path(dir).set_attribute_uint32?.('unix::mode', 0o700, 0, null); } catch {}
+				try {
+					Gio.File.new_for_path(dir).set_attribute_uint32?.('unix::mode', 0o700, 0, null);
+				} catch {
+					// Best-effort permission tightening on filesystems without unix::mode support
+				}
 			}
 			const encoded = new TextEncoder().encode(content);
 			const file = Gio.File.new_for_path(filePath);
@@ -220,7 +247,11 @@ export async function writeTextFileAsync(
 					try {
 						f.replace_contents_finish(res);
 						if (isPrivate) {
-							try { f.set_attribute_uint32?.('unix::mode', 0o600, 0, null); } catch {}
+							try {
+								f.set_attribute_uint32?.('unix::mode', 0o600, 0, null);
+							} catch {
+								// Best-effort permission tightening on filesystems without unix::mode support
+							}
 						}
 						resolve(true);
 					} catch {
@@ -592,11 +623,7 @@ export function watchHostPath(
 		const clearTimer = () => {
 			if (timerId === null) return;
 			if (timerIsGlib) {
-				try {
-					GLib?.Source?.remove?.(timerId);
-				} catch {
-					// Ignore
-				}
+				safeRemoveSource(GLib, timerId as number);
 			} else {
 				clearTimeout(timerId as ReturnType<typeof setTimeout>);
 			}

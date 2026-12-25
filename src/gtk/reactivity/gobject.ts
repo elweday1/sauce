@@ -10,7 +10,7 @@
 import '../runtime/polyfills.js';
 import { createSubscriber } from 'svelte/reactivity';
 import { getGI } from '../runtime/gi.js';
-import { safeRemoveSource } from '../runtime/signal-scope.js';
+import { connectManaged, safeRemoveSource } from '../runtime/signal-scope.js';
 import { toKebabCase, toSnakeCase } from '../renderer/properties.js';
 
 export interface ReactiveBox<T> {
@@ -50,14 +50,7 @@ export function gprop<T = any, R = T>(
 
 	const subscribe = createSubscriber((update) => {
 		if (!obj || typeof obj.connect !== 'function') return;
-		const id = obj.connect(signal, () => update());
-		return () => {
-			try {
-				obj.disconnect?.(id);
-			} catch {
-				// Object may already be disposed
-			}
-		};
+		return connectManaged(obj, signal, () => update());
 	});
 
 	const readRaw = (): T => {
@@ -106,17 +99,10 @@ export function gsignal<T>(
 
 	const subscribe = createSubscriber((update) => {
 		if (!obj || typeof obj.connect !== 'function') return;
-		const id = obj.connect(signalName, (...args: any[]) => {
+		return connectManaged(obj, signalName, (...args: any[]) => {
 			value = reducer(value, ...args);
 			update();
 		});
-		return () => {
-			try {
-				obj.disconnect?.(id);
-			} catch {
-				// ignore
-			}
-		};
 	});
 
 	return {
@@ -144,14 +130,7 @@ export function glist<T = any>(model: any): ReactiveBox<T[]> {
 
 	const subscribe = createSubscriber((update) => {
 		if (!model || typeof model.connect !== 'function') return;
-		const id = model.connect('items-changed', () => update());
-		return () => {
-			try {
-				model.disconnect?.(id);
-			} catch {
-				// ignore
-			}
-		};
+		return connectManaged(model, 'items-changed', () => update());
 	});
 
 	return {
@@ -312,7 +291,19 @@ export function poll<T>(
 	const subscribe = createSubscriber((update) => {
 		let cancelled = false;
 		let inFlight = false;
+		let inSetup = false;
 		currentlyPaused = false;
+
+		const notifyUpdate = () => {
+			if (cancelled) return;
+			if (inSetup) {
+				queueMicrotask(() => {
+					if (!cancelled) update();
+				});
+			} else {
+				update();
+			}
+		};
 
 		const runOnce = () => {
 			if (cancelled || inFlight || currentlyPaused || isPaused()) return;
@@ -325,7 +316,7 @@ export function poll<T>(
 							inFlight = false;
 							if (!cancelled && next !== value) {
 								value = next;
-								update();
+								notifyUpdate();
 							}
 						},
 						() => {
@@ -335,7 +326,7 @@ export function poll<T>(
 					);
 				} else if (res !== value) {
 					value = res as T;
-					update();
+					notifyUpdate();
 				}
 			} catch {
 				inFlight = false;
@@ -421,7 +412,12 @@ export function poll<T>(
 
 		currentlyPaused = isPaused();
 		if (!currentlyPaused) {
-			runOnce();
+			inSetup = true;
+			try {
+				runOnce();
+			} finally {
+				inSetup = false;
+			}
 			scheduleNext();
 		}
 

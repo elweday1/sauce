@@ -115,8 +115,13 @@
 
 	$effect(() => {
 		if (!hostOwnsHeader || !headerSink) return;
+		const sink = headerSink;
+		return () => sink(null);
+	});
+
+	$effect(() => {
+		if (!hostOwnsHeader || !headerSink) return;
 		headerSink({ title, subtitle: subtitle || undefined, icon: icon || undefined, toggle, actions: actionItems });
-		return () => headerSink(null);
 	});
 	const handleBack = $derived(onBack ?? onback);
 	const handleClose = $derived(onClose ?? onclose);

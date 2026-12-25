@@ -773,7 +773,10 @@ export class ShellHost {
 		if (failure) throw new Error(failure.error);
 	}
 
+	private _stoppingPromise: Promise<void> | null = null;
+
 	async stop(): Promise<void> {
+		if (this._stoppingPromise) return this._stoppingPromise;
 		if (
 			!this._running &&
 			this.activeOrder.length === 0 &&
@@ -787,8 +790,17 @@ export class ShellHost {
 		this.failedModules.clear();
 		this.faultWindows.clear();
 		this.quarantiningModules.clear();
-		await this.teardownAll();
-		this.emit('host:stopped');
+		this._stoppingPromise = (async () => {
+			try {
+				await this.teardownAll();
+				this.emit('host:stopped');
+			} finally {
+				this.eventListeners.clear();
+				this.eventHooks.clear();
+				this._stoppingPromise = null;
+			}
+		})();
+		return this._stoppingPromise;
 	}
 
 	async teardownAll(): Promise<void> {
@@ -805,13 +817,18 @@ export class ShellHost {
 		//  - the total is bounded by `shutdownDeadlineMs`.
 		const teardownStart = Date.now();
 		const slow: string[] = [];
+		const order = [...this.activeOrder].reverse();
+		const inFlightStops = new Set<string>(order);
 		const stopOne = async (id: string): Promise<void> => {
 			const t0 = Date.now();
-			await this.stopSingleModule(id);
+			try {
+				await this.stopSingleModule(id);
+			} finally {
+				inFlightStops.delete(id);
+			}
 			const took = Date.now() - t0;
 			if (took >= 250) slow.push(`${id} ${took}ms`);
 		};
-		const order = [...this.activeOrder].reverse();
 		const stopping = Promise.allSettled(order.map((id) => stopOne(id)));
 		const deadline = this.shutdownDeadlineMs;
 		let timedOut = false;
@@ -827,8 +844,8 @@ export class ShellHost {
 		]);
 		if (timedOut) {
 			this.onWarn(
-				`Shutdown deadline (${deadline}ms) reached with ${this.activeModules.size} module(s) still stopping: ` +
-					`${[...this.activeModules.keys()].join(', ') || '(finishing)'}; continuing teardown.`
+				`Shutdown deadline (${deadline}ms) reached with ${inFlightStops.size} module(s) still stopping: ` +
+					`${[...inFlightStops].join(', ') || '(finishing)'}; continuing teardown.`
 			);
 		}
 		if (slow.length > 0) this.onWarn(`Slow module shutdown: ${slow.join(', ')}`);
@@ -839,6 +856,18 @@ export class ShellHost {
 		);
 		this.hostScope?.dispose();
 		this.hostScope = null;
+		for (const bucket of [...this.activeEvents.values()]) {
+			for (const ev of [...bucket]) {
+				try {
+					ev.dispose('host-stopped');
+				} catch {
+					// ignore cleanup errors during shutdown
+				}
+			}
+		}
+		this.activeEvents.clear();
+		this.topicRegistry.clear();
+		this.externalTopics.clear();
 		this.registry.clear();
 		this.css.dispose();
 	}

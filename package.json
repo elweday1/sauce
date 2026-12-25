@@ -29,6 +29,7 @@
     "check": "node tools/cli.mjs check --all",
     "check:fast": "node tools/cli.mjs check --all --fast",
     "lint": "eslint src tools",
+    "lint:core": "node tools/cli.mjs check --only core",
     "lint:fast": "oxlint --deny-warnings src tools test",
     "typecheck": "tsc --noEmit",
     "typecheck:fast": "tsgo --noEmit",

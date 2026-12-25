@@ -84,7 +84,27 @@ function safeDisconnectSignal(obj: any, id: number): void {
 	}
 }
 
-registerWidgetDisposer((widget) => {
+registerWidgetDisposer((widget, node) => {
+	// Clean up child tooltip state & pending notify::root signal so unmounted widgets are never re-armed
+	const childState = managedTooltipStates.get(node);
+	if (childState) {
+		managedTooltipStates.delete(node);
+		tooltipWidgetToNode.delete(widget);
+		disconnectNotifyRoot(widget, childState);
+		const boundRoot = childState.boundRoot;
+		childState.boundRoot = null;
+		childState.suppressed = false;
+		if (boundRoot) {
+			const parentMgr = rootTooltipManagers.get(boundRoot);
+			if (parentMgr) {
+				parentMgr.suppressed.delete(node);
+				if (parentMgr.suppressed.size === 0) {
+					detachRootRearmMotion(boundRoot, parentMgr);
+				}
+			}
+		}
+	}
+
 	const mgr = rootTooltipManagers.get(widget);
 	if (!mgr) return;
 	rootTooltipManagers.delete(widget);
@@ -299,7 +319,7 @@ function rearmTooltipNode(node: GtkElementNode, mgr?: RootTooltipManager): void 
 	}
 	st.suppressed = false;
 	mgr?.suppressed.delete(node);
-	if (st.text != null && node.widget) {
+	if (st.text != null && node.isMaterialized && node.widget && !node.widget.in_destruction?.()) {
 		try {
 			setNativeTooltipText(node.widget, st.text);
 		} catch {

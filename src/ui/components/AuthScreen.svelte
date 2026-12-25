@@ -53,7 +53,7 @@
 		ariaLabel = 'Authentication screen',
 		inactivePrompt = 'Click here to unlock',
 		inactiveIcon = 'key',
-		leadIcon = 'key',
+		leadIcon: _leadIcon = 'key',
 		useNativeSessionLock = false,
 		unlocking = false,
 		isPreview = false,
@@ -439,6 +439,11 @@
 		if (errorRestartTimer !== null) { clearTimeout(errorRestartTimer); errorRestartTimer = null; }
 	}
 
+	$effect(() => () => {
+		clearAllHoverHints();
+		clearErrorTimers();
+	});
+
 	function triggerAuthErrorFeedback(): void {
 		clearErrorTimers();
 		errorPulse = true;
@@ -604,7 +609,8 @@
 		const wasOpen = prevA11yOpen;
 		prevA11yOpen = a11yOpen;
 		if (wasOpen && !a11yOpen && !unlocking) {
-			setTimeout(() => { try { entryWidget?.grab_focus?.(); } catch { /* ignore */ } }, 40);
+			const timer = setTimeout(() => { try { entryWidget?.grab_focus?.(); } catch { /* ignore */ } }, 40);
+			return () => clearTimeout(timer);
 		}
 	});
 
@@ -649,7 +655,9 @@
 
 	$effect(() => {
 		if (!isGlassTheme) {
-			if (Object.keys(glassTexByMonitor).length > 0) glassTexByMonitor = {};
+			untrack(() => {
+				if (Object.keys(glassTexByMonitor).length > 0) glassTexByMonitor = {};
+			});
 			return;
 		}
 		if (monitors.length === 0) return;
@@ -658,7 +666,7 @@
 			if (!mon.wallpaperPath) continue;
 			const cached = peekBlurTextureCache(mon.wallpaperPath, mon.width, mon.height, 14);
 			if (cached) {
-				applyMonitorGlassTex(mon.key, cached);
+				untrack(() => applyMonitorGlassTex(mon.key, cached));
 				continue;
 			}
 			void loadBlurredTextureAsync(mon.wallpaperPath, mon.width, mon.height, 14).then((tex) => {

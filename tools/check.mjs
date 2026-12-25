@@ -21,19 +21,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { ROOT } from './manifest.mjs';
+import { runCoreLinter } from './lint-core.mjs';
 import { runShellLinter } from './lint-shell.mjs';
 
-const ALL_STAGES = ['system', 'ts', 'eslint', 'svelte', 'css', 'shell', 'test'];
+const ALL_STAGES = ['system', 'ts', 'eslint', 'svelte', 'css', 'shell', 'core', 'test'];
 
 function printCheckHelp() {
 	console.log(`shell check — Unified System Health, Lint, Type & Test Checker
 
 Usage:
   shell check [--json]                       Fast system, config, security & active binary health
-  shell check --all [--fast] [--live] [--fix] Run ALL gates (system, ts, eslint, svelte, css, shell, test)
+  shell check --all [--fast] [--live] [--fix] Run ALL gates (system, ts, eslint, svelte, css, shell, core, test)
   shell check --only <list> [paths...]       Run selected stages (comma-separated):
-                                             system, ts, tsgo, eslint, oxlint, svelte, css, shell, test, live
-  shell check <path...>                      Run scoped code checks (eslint, css, shell) on path(s)
+                                             system, ts, tsgo, eslint, oxlint, svelte, css, shell, core, test, live
+  shell check <path...>                      Run scoped code checks (eslint, css, shell, core) on path(s)
   shell module check <id-or-path>            Run scoped checks on one module`);
 }
 
@@ -156,7 +157,7 @@ export async function cmdCheck(rawArgs = [], scopeOverride = null) {
 		if (a === '--all' || a === 'all') {
 			stages = [...ALL_STAGES];
 		} else if (a === '--code' || a === 'code') {
-			stages = ['ts', 'eslint', 'svelte', 'css', 'shell'];
+			stages = ['ts', 'eslint', 'svelte', 'css', 'shell', 'core'];
 		} else if (a === '--live') {
 			includeLive = true;
 		} else if (a === '--fix') {
@@ -180,7 +181,7 @@ export async function cmdCheck(rawArgs = [], scopeOverride = null) {
 
 	if (!stages) {
 		if (paths.length > 0) {
-			stages = ['eslint', 'css', 'shell'];
+			stages = ['eslint', 'css', 'shell', 'core'];
 		} else if (includeLive) {
 			stages = ['system', 'live'];
 		} else {
@@ -316,6 +317,22 @@ export async function cmdCheck(rawArgs = [], scopeOverride = null) {
 				res.ok
 					? `${countDesc} (0 errors, ${warns.length} warn)`
 					: `${errs.length} error(s), ${warns.length} warn`,
+				detail
+			);
+		} else if (stage === 'core') {
+			const res = await runCoreLinter(resolvedPaths);
+			const errs = res.issues.filter((i) => i.severity === 'error');
+			const warns = res.issues.filter((i) => i.severity === 'warn');
+			const detail = errs
+				.map((i) => `${i.severity.toUpperCase()} [${i.rule}] ${i.file}:${i.line} — ${i.message}`)
+				.join('\n');
+			record(
+				'core',
+				res.ok,
+				performance.now() - t0,
+				res.ok
+					? `${res.stats.codeFiles} core file(s) + ${res.stats.cssFiles} CSS checked (0 errors, ${warns.length} ratchet warn)`
+					: `${errs.length} error(s), ${warns.length} ratchet warn`,
 				detail
 			);
 		} else if (stage === 'test') {

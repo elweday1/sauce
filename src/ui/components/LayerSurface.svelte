@@ -61,6 +61,7 @@
 		onWindowBind,
 		onkeydown,
 		onkeydowncapture,
+		onkeyupcapture,
 		onpointermove,
 		onpointerleave,
 		oncloserequest,
@@ -89,6 +90,7 @@
 		onWindowBind?: (win: any | null) => void;
 		onkeydown?: (e: any) => boolean | void;
 		onkeydowncapture?: (e: any) => boolean | void;
+		onkeyupcapture?: (e: any) => void;
 		onpointermove?: (e: any) => void;
 		onpointerleave?: (e: any) => void;
 		oncloserequest?: () => boolean | void;
@@ -180,10 +182,14 @@
 		const collect = (w: any) => {
 			if (!w || seen.has(w)) return;
 			seen.add(w);
-			if (!w.get_mapped?.() || !w.get_visible?.()) return;
-			const b = measureBounds(w, win);
-			if (b && b.width > 1 && b.height > 1) {
-				rects.push({ x: b.x, y: b.y, width: b.width, height: b.height });
+			try {
+				if (w.in_destruction?.() || !w.get_mapped?.() || !w.get_visible?.()) return;
+				const b = measureBounds(w, win);
+				if (b && b.width > 1 && b.height > 1) {
+					rects.push({ x: b.x, y: b.y, width: b.width, height: b.height });
+				}
+			} catch {
+				// Ignore disposed widgets during teardown
 			}
 		};
 		for (const w of extraInputWidgets) collect(w);
@@ -194,21 +200,39 @@
 		applyRectsInputRegion(win, rects);
 	}
 
+	function stopInputSyncTimer(): void {
+		if (syncTimer !== null) {
+			clearInterval(syncTimer);
+			syncTimer = null;
+		}
+	}
+
+	function updateInputSyncTimer(shouldPoll: boolean): void {
+		if (shouldPoll && winRef) {
+			if (syncTimer === null) {
+				syncTimer = setInterval(syncInputRegion, INPUT_SYNC_INTERVAL_MS);
+			}
+		} else {
+			stopInputSyncTimer();
+		}
+	}
+
 	const attachWindow = setup((win: any) => {
 		winRef = win;
 		lastInputSig = '';
 		onWindowBind?.(win);
 		queueMicrotask(syncInputRegion);
-		if (syncTimer !== null) clearInterval(syncTimer);
-		syncTimer = setInterval(syncInputRegion, INPUT_SYNC_INTERVAL_MS);
+		updateInputSyncTimer(untrack(() => visible && resolved.inputMode === 'children'));
 		return () => {
-			if (syncTimer !== null) {
-				clearInterval(syncTimer);
-				syncTimer = null;
-			}
+			stopInputSyncTimer();
 			if (winRef === win) winRef = null;
 			onWindowBind?.(null);
 		};
+	});
+
+	$effect(() => {
+		updateInputSyncTimer(visible && resolved.inputMode === 'children');
+		return () => stopInputSyncTimer();
 	});
 
 	$effect(() => {
@@ -232,7 +256,7 @@
 	{title}
 	layer={resolved.layer}
 	anchor={[...resolved.anchor]}
-	exclusivity={resolved.exclusivity}
+	exclusivity={resolved.exclusivity === 'auto' ? 'normal' : resolved.exclusivity}
 	keymode={resolved.keymode}
 	{monitor}
 	{decorated}
@@ -245,6 +269,7 @@
 	{visible}
 	{onkeydown}
 	{onkeydowncapture}
+	{onkeyupcapture}
 	{onpointermove}
 	{onpointerleave}
 	{oncloserequest}

@@ -9,6 +9,7 @@
  */
 
 import { SignalScope } from '#gtk';
+import { safeRemoveSource } from '../gtk/runtime/signal-scope.ts';
 import { listDir as sysListDir, listDirSync as sysListDirSync, writeText as sysWriteText } from '#sys/fs';
 import { exec as sysExec, spawn as sysSpawn, type ChildProcess } from '#sys/process';
 import {
@@ -285,11 +286,7 @@ function terminateSubprocessGracefully(
 
 	const cancelEscalation = () => {
 		if (timerId !== null) {
-			try {
-				GLib?.Source?.remove?.(timerId);
-			} catch {
-				// ignore
-			}
+			safeRemoveSource(GLib, timerId);
 			timerId = null;
 		}
 		if (fallbackTimer !== null) {
@@ -342,6 +339,43 @@ function terminateSubprocessGracefully(
 	return cancelEscalation;
 }
 
+function createPortableAbortController(): { signal: AbortSignal; abort: () => void } {
+	if (typeof AbortController === 'function') {
+		const ac = new AbortController();
+		return { signal: ac.signal, abort: () => ac.abort() };
+	}
+	const listeners = new Set<() => void>();
+	let aborted = false;
+	const signal = {
+		get aborted() {
+			return aborted;
+		},
+		reason: undefined as unknown,
+		addEventListener(_type: string, fn: () => void) {
+			if (aborted) fn();
+			else listeners.add(fn);
+		},
+		removeEventListener(_type: string, fn: () => void) {
+			listeners.delete(fn);
+		}
+	} as unknown as AbortSignal;
+	return {
+		signal,
+		abort: () => {
+			if (aborted) return;
+			aborted = true;
+			for (const fn of [...listeners]) {
+				listeners.delete(fn);
+				try {
+					fn();
+				} catch {
+					// isolate abort listener errors
+				}
+			}
+		}
+	};
+}
+
 function bridgeLegacyCancellable(cancellable: any): {
 	signal?: AbortSignal;
 	dispose(): void;
@@ -350,7 +384,7 @@ function bridgeLegacyCancellable(cancellable: any): {
 	if (typeof AbortSignal !== 'undefined' && cancellable instanceof AbortSignal) {
 		return { signal: cancellable, dispose: () => {} };
 	}
-	const ac = new AbortController();
+	const ac = createPortableAbortController();
 	if (typeof cancellable.is_cancelled === 'function' && cancellable.is_cancelled()) {
 		ac.abort();
 		return { signal: ac.signal, dispose: () => {} };
@@ -473,6 +507,8 @@ export function execBinaryWithStdin(
 		const cancellable = Gio.Cancellable ? new Gio.Cancellable() : null;
 		const timerScope = new SignalScope();
 		let settled = false;
+		let procExited = false;
+		let cancelEscalation: (() => void) | null = null;
 		let proc: any = null;
 
 		const finish = (result: { ok: boolean; stdout: Uint8Array; stderr: string }) => {
@@ -485,6 +521,7 @@ export function execBinaryWithStdin(
 		try {
 			proc = launcher.spawnv([...argv]);
 		} catch (err) {
+			procExited = true;
 			finish({
 				ok: false,
 				stdout: new Uint8Array(0),
@@ -501,7 +538,7 @@ export function execBinaryWithStdin(
 				} catch {
 					// ignore
 				}
-				terminateSubprocessGracefully(proc, () => settled, 250);
+				cancelEscalation = terminateSubprocessGracefully(proc, () => procExited, 250);
 				finish({ ok: false, stdout: new Uint8Array(0), stderr: 'Timed out' });
 				return false;
 			});
@@ -510,6 +547,9 @@ export function execBinaryWithStdin(
 		try {
 			const input = stdinBytes ? new GLib.Bytes(stdinBytes) : null;
 			proc.communicate_async(input, cancellable, (p: any, res: any) => {
+				procExited = true;
+				cancelEscalation?.();
+				cancelEscalation = null;
 				try {
 					const [, outBytes, errBytes] = p.communicate_finish(res);
 					finish({
@@ -526,7 +566,7 @@ export function execBinaryWithStdin(
 				}
 			});
 		} catch (err) {
-			terminateSubprocessGracefully(proc, () => settled, 250);
+			cancelEscalation = terminateSubprocessGracefully(proc, () => procExited, 250);
 			finish({
 				ok: false,
 				stdout: new Uint8Array(0),
@@ -558,13 +598,17 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 	let restartAttempt = 0;
 	let restartTimer: ReturnType<typeof setTimeout> | null = null;
 
+	interface DaemonChildInstance {
+		readonly child: ChildProcess;
+		exited: boolean;
+		killTimer: ReturnType<typeof setTimeout> | null;
+	}
+
 	// Per-process instance state
-	let child: ChildProcess | null = null;
-	let procExited = false;
+	let currentInstance: DaemonChildInstance | null = null;
 	let spawnedAt = 0;
 	let writeQueue: Uint8Array[] = [];
 	let writeInFlight = false;
-	let killTimer: ReturnType<typeof setTimeout> | null = null;
 	let instanceSeq = 0;
 
 	const clearRestartTimer = () => {
@@ -574,48 +618,48 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 		}
 	};
 
-	const clearKillTimer = () => {
-		if (killTimer !== null) {
-			clearTimeout(killTimer);
-			killTimer = null;
+	const clearInstanceKillTimer = (inst: DaemonChildInstance | null) => {
+		if (inst && inst.killTimer !== null) {
+			clearTimeout(inst.killTimer);
+			inst.killTimer = null;
 		}
 	};
 
 	const pumpWriteQueue = () => {
-		if (writeInFlight || !child || writeQueue.length === 0) return;
-		const targetChild = child;
+		if (writeInFlight || !currentInstance || writeQueue.length === 0) return;
+		const targetInst = currentInstance;
 		const chunk = writeQueue.shift()!;
 		writeInFlight = true;
 
-		targetChild
+		targetInst.child
 			.writeStdin(chunk)
 			.then(() => {
 				writeInFlight = false;
-				if (child === targetChild && writeQueue.length > 0) {
+				if (currentInstance === targetInst && writeQueue.length > 0) {
 					pumpWriteQueue();
 				}
 			})
 			.catch(() => {
 				writeInFlight = false;
-				if (child === targetChild) {
+				if (currentInstance === targetInst) {
 					writeQueue = [];
 				}
 			});
 	};
 
-	const terminateChild = (targetChild: ChildProcess, isExited: () => boolean) => {
-		if (isExited()) return;
+	const terminateChild = (targetInst: DaemonChildInstance) => {
+		if (targetInst.exited) return;
 		try {
-			targetChild.kill('SIGTERM');
+			targetInst.child.kill('SIGTERM');
 		} catch {
 			// ignore
 		}
-		clearKillTimer();
-		killTimer = setTimeout(() => {
-			killTimer = null;
-			if (!isExited()) {
+		clearInstanceKillTimer(targetInst);
+		targetInst.killTimer = setTimeout(() => {
+			targetInst.killTimer = null;
+			if (!targetInst.exited) {
 				try {
-					targetChild.kill('SIGKILL');
+					targetInst.child.kill('SIGKILL');
 				} catch {
 					// ignore
 				}
@@ -624,26 +668,25 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 	};
 
 	const teardownCurrentProcess = (sendQuit: boolean) => {
-		const targetChild = child;
-		const wasExited = () => procExited;
+		const targetInst = currentInstance;
 
-		child = null;
+		currentInstance = null;
 		writeQueue = [];
 		writeInFlight = false;
 		running = false;
-		if (!targetChild) return;
+		if (!targetInst) return;
 
-		if (sendQuit && quitCommand !== null && attachStdin && !wasExited()) {
+		if (sendQuit && quitCommand !== null && attachStdin && !targetInst.exited) {
 			const quitBytes = new TextEncoder().encode(`${quitCommand}\n`);
 			let finishedQuit = false;
 			const finalizeQuit = () => {
 				if (finishedQuit) return;
 				finishedQuit = true;
-				void targetChild.closeStdin().catch(() => {});
-				terminateChild(targetChild, wasExited);
+				void targetInst.child.closeStdin().catch(() => {});
+				terminateChild(targetInst);
 			};
 			const safetyTimer = setTimeout(finalizeQuit, 150);
-			targetChild
+			targetInst.child
 				.writeStdin(quitBytes)
 				.catch(() => {})
 				.finally(() => {
@@ -651,15 +694,15 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 					finalizeQuit();
 				});
 		} else {
-			void targetChild.closeStdin().catch(() => {});
-			terminateChild(targetChild, wasExited);
+			void targetInst.child.closeStdin().catch(() => {});
+			terminateChild(targetInst);
 		}
 	};
 
-	const handleProcessEnded = (seq: number, status: number | null) => {
+	const handleProcessEnded = (seq: number, inst: DaemonChildInstance | null, status: number | null) => {
+		clearInstanceKillTimer(inst);
 		if (seq !== instanceSeq) return;
 		running = false;
-		clearKillTimer();
 
 		if (stopped) {
 			options.onExit?.({
@@ -671,7 +714,9 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 			return;
 		}
 
-		child = null;
+		if (currentInstance === inst) {
+			currentInstance = null;
+		}
 		writeQueue = [];
 		writeInFlight = false;
 
@@ -703,13 +748,13 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 
 		clearRestartTimer();
 		const seq = ++instanceSeq;
-		procExited = false;
 		let endedNotified = false;
+		let inst: DaemonChildInstance | null = null;
 
 		const notifyEnded = (status: number | null) => {
 			if (endedNotified) return;
 			endedNotified = true;
-			handleProcessEnded(seq, status);
+			handleProcessEnded(seq, inst, status);
 		};
 
 		let currentChild: ChildProcess;
@@ -720,7 +765,9 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 			return;
 		}
 
-		child = currentChild;
+		inst = { child: currentChild, exited: false, killTimer: null };
+		const myInst = inst;
+		currentInstance = myInst;
 		running = true;
 		spawnedAt = Date.now();
 		options.onStart?.(restartAttempt);
@@ -734,7 +781,7 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 		const drainStdout = (async () => {
 			try {
 				for await (const line of currentChild.stdoutLines) {
-					if (stopped || seq !== instanceSeq || child !== currentChild) break;
+					if (stopped || seq !== instanceSeq || currentInstance !== myInst) break;
 					if (rawLines) {
 						try {
 							options.onMessage(line, line);
@@ -757,8 +804,8 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 
 		void currentChild.exited
 			.then(async (exitRes) => {
-				procExited = true;
-				clearKillTimer();
+				myInst.exited = true;
+				clearInstanceKillTimer(myInst);
 				await Promise.race([
 					drainStdout,
 					new Promise<void>((r) => setTimeout(r, 50))
@@ -767,8 +814,8 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 				notifyEnded(status);
 			})
 			.catch(() => {
-				procExited = true;
-				clearKillTimer();
+				myInst.exited = true;
+				clearInstanceKillTimer(myInst);
 				notifyEnded(null);
 			});
 	};

@@ -47,7 +47,10 @@ function subscribeStrip(scope: string) {
 		set.add(update);
 		return () => {
 			set?.delete(update);
-			if (set?.size === 0) stripNotifiers.delete(scope);
+			if (set?.size === 0) {
+				stripNotifiers.delete(scope);
+				subscribers.delete(scope);
+			}
 		};
 	});
 }

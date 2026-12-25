@@ -197,28 +197,45 @@ export function startTickLoop(
 	widget: any,
 	cb: (widget: any, frameTimeUs: number, clock: any) => boolean
 ): (() => void) | null {
-	if (!widget || typeof widget.add_tick_callback !== 'function') return null;
+	if (!widget || widget.in_destruction?.() || typeof widget.add_tick_callback !== 'function') {
+		return null;
+	}
 	const GLib = getGI('GLib', '2.0');
+	let disposed = false;
 	let tickId: number | null = widget.add_tick_callback((w: any, clock: any) => {
+		if (disposed || widget.in_destruction?.()) {
+			tickId = null;
+			return GLib?.SOURCE_REMOVE ?? false;
+		}
 		const nowUs =
 			clock?.get_frame_time?.() ??
 			GLib?.get_monotonic_time?.() ??
 			(typeof performance !== 'undefined' ? performance.now() : Date.now()) * 1000;
-		const keep = cb(w, nowUs, clock);
-		if (!keep) {
+		let keep: boolean;
+		try {
+			keep = Boolean(cb(w, nowUs, clock));
+		} catch (err) {
+			console.error('[#ui/motion] startTickLoop callback error:', err);
+			keep = false;
+		}
+		if (!keep || disposed) {
 			tickId = null;
 			return GLib?.SOURCE_REMOVE ?? false;
 		}
 		return GLib?.SOURCE_CONTINUE ?? true;
 	});
 	return () => {
+		if (disposed) return;
+		disposed = true;
 		if (tickId !== null) {
 			const id = tickId;
 			tickId = null;
-			try {
-				widget.remove_tick_callback?.(id);
-			} catch {
-				// ignore
+			if (!widget.in_destruction?.()) {
+				try {
+					widget.remove_tick_callback?.(id);
+				} catch {
+					// ignore
+				}
 			}
 		}
 	};

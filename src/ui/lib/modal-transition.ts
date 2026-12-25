@@ -93,26 +93,29 @@ export function createModalTransition(
 	},
 	options: ModalTransitionOptions = {}
 ): ModalTransitionController {
-	const enterDurationMs = options.enterDurationMs ?? 180;
-	const exitDurationMs = options.exitDurationMs ?? 155;
-	const blurFadeMs = options.blurFadeMs ?? Math.max(40, exitDurationMs - 35);
-	const rawSpring = options.spring;
-	const springCfg = rawSpring
-		? {
-				fromX: (typeof rawSpring === 'object' ? rawSpring.fromX : undefined) ?? 0,
-				fromY: (typeof rawSpring === 'object' ? rawSpring.fromY : undefined) ?? 16,
-				exitX: (typeof rawSpring === 'object' ? rawSpring.exitX : undefined) ?? 0,
-				exitY: (typeof rawSpring === 'object' ? rawSpring.exitY : undefined) ?? 10,
-				getExitOffset: typeof rawSpring === 'object' ? rawSpring.getExitOffset : undefined,
-				getMorphFrom: typeof rawSpring === 'object' ? rawSpring.getMorphFrom : undefined,
-				enterDurationSec:
-					(typeof rawSpring === 'object' ? rawSpring.enterDurationSec : undefined) ?? 0.32,
-				enterBounce: (typeof rawSpring === 'object' ? rawSpring.enterBounce : undefined) ?? 0.22,
-				exitDurationSec:
-					(typeof rawSpring === 'object' ? rawSpring.exitDurationSec : undefined) ?? 0.18
-			}
-		: null;
+	const getEnterDurationMs = () => options.enterDurationMs ?? 180;
+	const getExitDurationMs = () => options.exitDurationMs ?? 155;
+	const getBlurFadeMs = () => options.blurFadeMs ?? Math.max(40, getExitDurationMs() - 35);
+	const getSpringCfg = () => {
+		const rawSpring = options.spring;
+		if (!rawSpring) return null;
+		return {
+			fromX: (typeof rawSpring === 'object' ? rawSpring.fromX : undefined) ?? 0,
+			fromY: (typeof rawSpring === 'object' ? rawSpring.fromY : undefined) ?? 16,
+			exitX: (typeof rawSpring === 'object' ? rawSpring.exitX : undefined) ?? 0,
+			exitY: (typeof rawSpring === 'object' ? rawSpring.exitY : undefined) ?? 10,
+			getExitOffset: typeof rawSpring === 'object' ? rawSpring.getExitOffset : undefined,
+			getMorphFrom: typeof rawSpring === 'object' ? rawSpring.getMorphFrom : undefined,
+			enterDurationSec:
+				(typeof rawSpring === 'object' ? rawSpring.enterDurationSec : undefined) ?? 0.32,
+			enterBounce: (typeof rawSpring === 'object' ? rawSpring.enterBounce : undefined) ?? 0.22,
+			exitDurationSec:
+				(typeof rawSpring === 'object' ? rawSpring.exitDurationSec : undefined) ?? 0.18
+		};
+	};
 
+	const initSpring = getSpringCfg();
+	let disposed = false;
 	let windowWidget: any = null;
 	let stageWidget: any = null;
 	let dialogWidget: any = null;
@@ -120,8 +123,8 @@ export function createModalTransition(
 	let alphaTickId: number | null = null;
 	let springTickId: number | null = null;
 	let currentAlpha = 0;
-	const xSpring: SpringState = { value: springCfg ? springCfg.fromX : 0, velocity: 0 };
-	const ySpring: SpringState = { value: springCfg ? springCfg.fromY : 0, velocity: 0 };
+	const xSpring: SpringState = { value: initSpring ? initSpring.fromX : 0, velocity: 0 };
+	const ySpring: SpringState = { value: initSpring ? initSpring.fromY : 0, velocity: 0 };
 	const sxSpring: SpringState = { value: 1, velocity: 0 };
 	const sySpring: SpringState = { value: 1, velocity: 0 };
 	let activeMorphOrigin: { x: number; y: number } | null = null;
@@ -145,7 +148,7 @@ export function createModalTransition(
 
 	function applySpringTransform(x: number, y: number, sx = sxSpring.value, sy = sySpring.value) {
 		if (
-			!springCfg ||
+			!getSpringCfg() ||
 			!stageWidget ||
 			!dialogWidget ||
 			stageWidget.in_destruction?.() ||
@@ -180,6 +183,7 @@ export function createModalTransition(
 		targetSy = 1
 	) {
 		stopSpringTick();
+		const springCfg = getSpringCfg();
 		if (!springCfg || !stageWidget || !dialogWidget) return;
 		if (isReducedMotion() || typeof stageWidget.add_tick_callback !== 'function') {
 			xSpring.value = targetX;
@@ -328,6 +332,10 @@ export function createModalTransition(
 
 	function syncOpen(open: boolean) {
 		clearTimers();
+		const springCfg = getSpringCfg();
+		const enterDurationMs = getEnterDurationMs();
+		const exitDurationMs = getExitDurationMs();
+		const blurFadeMs = getBlurFadeMs();
 		if (open) {
 			const wasVisible = callbacks.getWindowVisible();
 			const wasClosing = callbacks.getClosing();
@@ -358,7 +366,9 @@ export function createModalTransition(
 				) {
 					driveSpring(0, 0, false);
 				}
-				queueMicrotask(() => options.onEntered?.());
+				queueMicrotask(() => {
+					if (!disposed && callbacks.getOpen()) options.onEntered?.();
+				});
 			} else {
 				if (springCfg) {
 					const morph = springCfg.getMorphFrom?.();
@@ -472,7 +482,7 @@ export function createModalTransition(
 
 	const attachStage = setup((w: any) => {
 		stageWidget = w;
-		if (springCfg && dialogWidget && !isReducedMotion() && !callbacks.getClosing()) {
+		if (getSpringCfg() && dialogWidget && !isReducedMotion() && !callbacks.getClosing()) {
 			applySpringTransform(xSpring.value, ySpring.value);
 		}
 		return () => {
@@ -490,7 +500,7 @@ export function createModalTransition(
 				// ignore
 			}
 		}
-		if (springCfg && stageWidget && !isReducedMotion() && !callbacks.getClosing()) {
+		if (getSpringCfg() && stageWidget && !isReducedMotion() && !callbacks.getClosing()) {
 			applySpringTransform(xSpring.value, ySpring.value);
 		}
 		return () => {
@@ -566,13 +576,15 @@ export function createModalTransition(
 				if (options.getSkipAlphaFade?.()) {
 					setDriverAlpha(1);
 				} else {
-					animateCompositorAlpha(0, 1, enterDurationMs, false);
+					animateCompositorAlpha(0, 1, getEnterDurationMs(), false);
 				}
 			}
-			if (springCfg) {
+			if (getSpringCfg()) {
 				driveSpring(0, 0, false);
 			}
-			queueMicrotask(() => options.onEntered?.());
+			queueMicrotask(() => {
+				if (!disposed && callbacks.getOpen()) options.onEntered?.();
+			});
 		};
 
 		const scheduleEnter = () => {
@@ -631,6 +643,9 @@ export function createModalTransition(
 		attachStage,
 		attachDialog,
 		syncOpen,
-		dispose: clearTimers
+		dispose: () => {
+			disposed = true;
+			clearTimers();
+		}
 	};
 }

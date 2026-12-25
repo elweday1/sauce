@@ -126,6 +126,9 @@ export function connectManaged(
  */
 export class SignalScope {
 	private _cleanups = new Set<() => void>();
+	private _children = new Set<SignalScope>();
+	private _parent: SignalScope | null = null;
+	private _disposed = false;
 	private _onError?: (err: unknown) => void;
 
 	constructor(options?: { onError?: (err: unknown) => void }) {
@@ -141,12 +144,37 @@ export class SignalScope {
 			}
 			return;
 		}
-		console.error('[SignalScope] Callback error:', err);
+		const g = globalThis as Record<string, any>;
+		if (typeof g.logError === 'function') {
+			g.logError(err, '[SignalScope] Callback error');
+		} else {
+			console.error('[SignalScope] Callback error:', err);
+		}
 	}
 
-	/** Number of currently active managed resources in this scope. */
+	/** Whether this scope has already been disposed. */
+	get disposed(): boolean {
+		return this._disposed;
+	}
+
+	/** Number of currently active managed resources (including active child scopes). */
 	get size(): number {
-		return this._cleanups.size;
+		return this._cleanups.size + this._children.size;
+	}
+
+	/**
+	 * Creates a hierarchical child scope torn down children-first (LIFO) when the parent disposes.
+	 * If this scope is already disposed, returns an already-disposed child scope.
+	 */
+	child(options?: { onError?: (err: unknown) => void }): SignalScope {
+		const sub = new SignalScope({ onError: options?.onError ?? this._onError });
+		if (this._disposed) {
+			sub.dispose();
+			return sub;
+		}
+		sub._parent = this;
+		this._children.add(sub);
+		return sub;
 	}
 
 	/**
@@ -154,7 +182,9 @@ export class SignalScope {
 	 * Returns an individual disposer that also unregisters itself from the scope.
 	 */
 	connect(obj: any, signal: string, fn: (...args: any[]) => any): () => void {
+		if (this._disposed) return () => {};
 		const guarded = (...args: any[]) => {
+			if (this._disposed) return undefined;
 			try {
 				return fn(...args);
 			} catch (err) {
@@ -171,6 +201,7 @@ export class SignalScope {
 	 * Return `true` from `fn` to keep repeating; return `false` or `void` for a one-shot timer.
 	 */
 	timeout(ms: number, fn: () => boolean | void, priority?: number): () => void {
+		if (this._disposed) return () => {};
 		const delay = Math.max(0, Math.round(ms));
 		const GLib = getGI('GLib', '2.0');
 
@@ -245,6 +276,7 @@ export class SignalScope {
 	 * Return `true` from `fn` to repeat; return `false` or `void` for one-shot.
 	 */
 	timeoutSeconds(sec: number, fn: () => boolean | void, priority?: number): () => void {
+		if (this._disposed) return () => {};
 		const seconds = Math.max(0, Math.round(sec));
 		const GLib = getGI('GLib', '2.0');
 
@@ -286,6 +318,7 @@ export class SignalScope {
 	 * Return `true` from `fn` to continue running on subsequent idles; `false` or `void` for one-shot.
 	 */
 	idle(fn: () => boolean | void, priority?: number): () => void {
+		if (this._disposed) return () => {};
 		const GLib = getGI('GLib', '2.0');
 
 		if (typeof GLib?.idle_add === 'function') {
@@ -326,6 +359,14 @@ export class SignalScope {
 	 * `remove_tick_callback`) into this scope. Returns an idempotent individual disposer.
 	 */
 	add(cleanupFn: () => void): () => void {
+		if (this._disposed) {
+			try {
+				cleanupFn();
+			} catch {
+				// Never allow late teardown error to escape
+			}
+			return () => {};
+		}
 		let disposed = false;
 		const wrapped = () => {
 			if (disposed) return;
@@ -342,10 +383,28 @@ export class SignalScope {
 	}
 
 	/**
-	 * Disposes all tracked signals, timers, idles, and custom cleanups in reverse (LIFO) order.
-	 * Safe to call multiple times.
+	 * Disposes all child scopes (children-first, LIFO) and all tracked signals, timers, idles,
+	 * and custom cleanups in reverse (LIFO) order. Safe to call multiple times.
 	 */
 	dispose(): void {
+		if (this._disposed) return;
+		this._disposed = true;
+		if (this._parent) {
+			this._parent._children.delete(this);
+			this._parent = null;
+		}
+		if (this._children.size > 0) {
+			const children = Array.from(this._children);
+			this._children.clear();
+			for (let i = children.length - 1; i >= 0; i--) {
+				try {
+					children[i]._parent = null;
+					children[i].dispose();
+				} catch {
+					// ignore child scope teardown error
+				}
+			}
+		}
 		if (this._cleanups.size === 0) return;
 		const list = Array.from(this._cleanups);
 		this._cleanups.clear();

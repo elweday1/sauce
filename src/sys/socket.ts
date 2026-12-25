@@ -1,4 +1,5 @@
 import { getGI, isGjsEnvironment } from '#gtk';
+import { safeRemoveSource } from '../gtk/runtime/signal-scope.ts';
 import { bindAbortToCancellable, getNodeBuiltin } from './abort.ts';
 import type { UnixServer, UnixSocket } from './types.ts';
 
@@ -288,11 +289,7 @@ function createGjsSocketAdapter(): SocketAdapter {
 					if (timerId !== null) {
 						const id = timerId;
 						timerId = null;
-						try {
-							GLib.source_remove?.(id);
-						} catch {
-							// ignore
-						}
+						safeRemoveSource(GLib, id);
 					}
 				};
 				if (opts?.timeoutMs !== undefined && opts.timeoutMs > 0) {

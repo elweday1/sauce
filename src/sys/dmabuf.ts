@@ -8,6 +8,7 @@
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import { safeRemoveSource } from '../gtk/runtime/signal-scope.ts';
 
 export interface DmabufFrameMetadata {
 	mode?: 'dmabuf' | 'rgba';
@@ -127,11 +128,7 @@ function receiveFdAsync(
 
 		const cleanup = (fromCancellable = false) => {
 			if (watchId !== null) {
-				try {
-					GLib.source_remove(watchId);
-				} catch {
-					// ignore
-				}
+				safeRemoveSource(GLib, watchId);
 				watchId = null;
 			}
 			if (timerId !== null) {

@@ -509,7 +509,11 @@ export async function startResolvedModule(
 					const loadedWorker = await this.workerHost.loadModule(node.id, workerEntry);
 					if (loadedWorker) {
 						modScope.add(() => {
-							void this.workerHost.unloadModule(node.id);
+							pendingAsyncCleanups.push(
+								this.workerHost.unloadModule(node.id).catch((err) => {
+									this.onError(`Worker unload error in module "${node.id}"`, err);
+								})
+							);
 						});
 					}
 				} catch (err) {

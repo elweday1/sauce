@@ -10,7 +10,7 @@
  * - Bounded reactive undo stack helper (`createUndoStack`) & array move helper (`moveItemInArray`)
  */
 
-import type { Component } from 'svelte';
+import { untrack, type Component } from 'svelte';
 import type { ActiveModuleHandle, ModuleContext } from '#host';
 import {
 	createSortableGrid,
@@ -373,20 +373,22 @@ export function useDelayedPresence(
 			clearTimeout(unmountTimer);
 			unmountTimer = null;
 		}
-		if (next !== null) {
-			renderedId = next;
-		} else if (renderedId !== null) {
-			const delay = transitionMs > 0 ? transitionMs + 20 : 0;
-			if (delay === 0) {
-				renderedId = null;
-			} else {
-				unmountTimer = setTimeout(() => {
-					unmountTimer = null;
-					if (getActiveId() === null) renderedId = null;
-				}, delay);
+		untrack(() => {
+			if (next !== null) {
+				renderedId = next;
+			} else if (renderedId !== null) {
+				const delay = transitionMs > 0 ? transitionMs + 20 : 0;
+				if (delay === 0) {
+					renderedId = null;
+				} else {
+					unmountTimer = setTimeout(() => {
+						unmountTimer = null;
+						if (getActiveId() === null) renderedId = null;
+					}, delay);
+				}
 			}
-		}
-		onTransition?.(prev, next, transitionMs);
+			onTransition?.(prev, next, transitionMs);
+		});
 
 		return () => {
 			if (unmountTimer !== null) {

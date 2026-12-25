@@ -627,12 +627,18 @@ export class SauceCoreWorkerHost {
 			this.readyResolve = resolve;
 			this.readyTimer = setTimeout(() => {
 				this.readyTimer = null;
+				if (this.child === child) {
+					this.child = null;
+					this._pid = null;
+					this.currentRuntime = undefined;
+					this.startPromise = null;
+				}
 				if (this.readyResolve) {
 					const fn = this.readyResolve;
 					this.readyResolve = null;
 					fn(false);
 				}
-				// Route through watchExit() so crash accounting / recovery still run.
+				this.rejectAllPending('sauce-core worker startup timed out');
 				this.onWarn('sauce-core worker did not become ready within 5000ms; terminating.');
 				try {
 					child.kill('SIGTERM');
@@ -893,11 +899,27 @@ export class SauceCoreWorkerHost {
 	}
 
 	async loadModule(moduleId: string, entryPath: string): Promise<boolean> {
+		const prevEntry = this.registeredModules.get(moduleId);
 		this.registeredModules.set(moduleId, entryPath);
-		const ok = await this.ensureStarted();
-		if (!ok) return false;
-		await this.sendControl('loadModule', { moduleId, entryPath });
-		return true;
+		const rollback = () => {
+			if (prevEntry === undefined) {
+				this.registeredModules.delete(moduleId);
+			} else {
+				this.registeredModules.set(moduleId, prevEntry);
+			}
+		};
+		try {
+			const ok = await this.ensureStarted();
+			if (!ok) {
+				rollback();
+				return false;
+			}
+			await this.sendControl('loadModule', { moduleId, entryPath });
+			return true;
+		} catch (err) {
+			rollback();
+			throw err;
+		}
 	}
 
 	async unloadModule(moduleId: string): Promise<void> {
@@ -1045,10 +1067,16 @@ export class SauceCoreWorkerHost {
 				// ignore
 			}
 		}, SIGKILL_ESCALATION_MS);
-		void target.exited.then(
-			() => clearTimeout(killTimer),
-			() => clearTimeout(killTimer)
+		const exitedVoid = target.exited.then(
+			() => {
+				clearTimeout(killTimer);
+			},
+			() => {
+				clearTimeout(killTimer);
+			}
 		);
+		await withTimeout(exitedVoid, SIGKILL_ESCALATION_MS + 250);
+		clearTimeout(killTimer);
 	}
 
 	async restart(): Promise<boolean> {

@@ -148,7 +148,10 @@ function subscribeId(id: string): void {
 			set.add(update);
 			return () => {
 				set?.delete(update);
-				if (set?.size === 0) idListeners.delete(id);
+				if (set?.size === 0) {
+					idListeners.delete(id);
+					idSubscribers.delete(id);
+				}
 			};
 		});
 		idSubscribers.set(id, sub);

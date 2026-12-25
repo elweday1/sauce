@@ -458,10 +458,23 @@ export function nativeDragSource(options: NativeDragSourceOptions): GtkAttachmen
 								: null;
 					if (mime && path) {
 						try {
-							const [ok, contents] = GLib.file_get_contents(path);
-							if (ok && contents && contents.length > 0 && contents.length <= 25 * 1024 * 1024) {
-								const pImg = Gdk.ContentProvider.new_for_bytes(mime, GLib.Bytes.new(contents));
-								if (pImg) providers.push(pImg);
+							const MAX_DND_IMAGE_BYTES = 25 * 1024 * 1024;
+							let sizeOk = false;
+							if (typeof gfiles[0]?.query_info === 'function') {
+								const info = gfiles[0].query_info(
+									'standard::size',
+									Gio.FileQueryInfoFlags?.NONE ?? 0,
+									null
+								);
+								const size = Number(info?.get_size?.() ?? -1);
+								sizeOk = size > 0 && size <= MAX_DND_IMAGE_BYTES;
+							}
+							if (sizeOk) {
+								const [ok, contents] = GLib.file_get_contents(path);
+								if (ok && contents && contents.length > 0 && contents.length <= MAX_DND_IMAGE_BYTES) {
+									const pImg = Gdk.ContentProvider.new_for_bytes(mime, GLib.Bytes.new(contents));
+									if (pImg) providers.push(pImg);
+								}
 							}
 						} catch {
 							// ignore

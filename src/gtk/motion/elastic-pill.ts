@@ -8,6 +8,7 @@
 
 import { getGI } from '../runtime/gi.js';
 import { desktopStyle } from '../reactivity/desktop.js';
+import { registerWidgetDisposer } from '../renderer/disposers.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import {
 	getRefreshRateDt,
@@ -228,6 +229,10 @@ function getElasticPillWidgetClass(): any {
 				});
 			}
 
+			dispose(): void {
+				this._stopTick();
+			}
+
 			vfunc_unmap(): void {
 				this._stopTick();
 				if (this._initialized && this._activeIdx >= 0) {
@@ -389,6 +394,22 @@ function getElasticPillWidgetClass(): any {
 	return cachedIndicatorClass;
 }
 
+const elasticIndicatorByOverlay = new WeakMap<object, any>();
+
+registerWidgetDisposer((widget) => {
+	const indicator = elasticIndicatorByOverlay.get(widget);
+	if (!indicator) return;
+	elasticIndicatorByOverlay.delete(widget);
+	try {
+		indicator.dispose?.();
+		if (!widget.in_destruction?.() && widget.get_child?.() === indicator) {
+			widget.set_child?.(null);
+		}
+	} catch {
+		// ignore already-disposed overlay/indicator
+	}
+});
+
 /**
  * Svelte 5 `{@attach}` helper that mounts a GPU `Gsk` Elastic Squash-and-Stretch Pill
  * behind a `Gtk.Overlay`'s tab grid (automatically setting `set_measure_overlay(grid, true)`).
@@ -403,10 +424,10 @@ export function elasticTabIndicator(
 		const IndicatorClass = getElasticPillWidgetClass();
 		if (!IndicatorClass) return;
 
-		let indicator: any = overlay.__shellElasticIndicator ?? null;
+		let indicator: any = elasticIndicatorByOverlay.get(overlay) ?? null;
 		if (!indicator) {
 			indicator = new IndicatorClass();
-			overlay.__shellElasticIndicator = indicator;
+			elasticIndicatorByOverlay.set(overlay, indicator);
 			overlay.set_child(indicator);
 
 			// Ensure the overlaid tab grid drives the overlay's natural layout dimensions
@@ -425,7 +446,7 @@ export function elasticTabIndicator(
 		indicator.configure(idx, count, options.gap ?? 3, options.radius ?? 0);
 
 		return () => {
-			// Attachment re-runs when reactive getters change; only clear on full unmount
+			// Attachment re-runs when reactive getters change; teardown handled by registerWidgetDisposer on unmount
 		};
 	};
 }

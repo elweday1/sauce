@@ -8,7 +8,7 @@
 	 *   any provider emitting `host:active-monitor`), with zero provider key lookups.
 	 */
 	import { onMount } from 'svelte';
-	import { getGI, MonitorQuery } from '#gtk';
+	import { getGI, MonitorQuery, safeRemoveSource } from '#gtk';
 	import { unrefNodeTimer, type ActiveModuleHandle, type ShellHost } from '#host';
 	import ShellBoundary from './ui/components/ShellBoundary.svelte';
 	import GlassRimOverlay from './ui/components/GlassRimOverlay.svelte';
@@ -48,6 +48,8 @@
 	let overlays = $state<MountedOverlay[]>([]);
 	let revisions = new Map<string, number>();
 	let syncGeneration = 0;
+	let isMounted = true;
+	let settingsRequestSeq = 0;
 
 	// Lazy host-owned Settings window (0 KB parsed until first opened)
 	let settingsOpen = $state(false);
@@ -64,12 +66,8 @@
 	function clearHostTimer(id: number | ReturnType<typeof setTimeout> | null): null {
 		if (id === null) return null;
 		const GLib = getGI('GLib', '2.0');
-		if (GLib?.source_remove && typeof id === 'number') {
-			try {
-				GLib.source_remove(id);
-			} catch {
-				// ignore
-			}
+		if (typeof id === 'number' && GLib) {
+			safeRemoveSource(GLib, id);
 		} else {
 			clearTimeout(id as ReturnType<typeof setTimeout>);
 		}
@@ -78,9 +76,10 @@
 
 	function scheduleSettingsDehydration(): void {
 		settingsIdleTimerId = clearHostTimer(settingsIdleTimerId);
+		if (!isMounted) return;
 		const fire = () => {
 			settingsIdleTimerId = null;
-			if (settingsOpen) return;
+			if (!isMounted || settingsOpen) return;
 			SettingsWindowComp = null;
 			if (settingsCssLoaded) {
 				try {
@@ -124,11 +123,14 @@
 	}
 
 	function closeSettingsWindow(): void {
+		settingsRequestSeq += 1;
 		settingsOpen = false;
 		scheduleSettingsDehydration();
 	}
 
 	async function openSettingsWindow(page?: string, anchor?: string, search?: string): Promise<void> {
+		if (!isMounted) return;
+		const reqSeq = ++settingsRequestSeq;
 		settingsIdleTimerId = clearHostTimer(settingsIdleTimerId);
 		settingsPage = page ?? null;
 		settingsAnchor = anchor ?? null;
@@ -136,6 +138,7 @@
 		if (!settingsCssLoaded) {
 			try {
 				const cssMod = await import('./settings/style.css');
+				if (!isMounted || reqSeq !== settingsRequestSeq) return;
 				if (cssMod?.default) {
 					host.css.registerModuleCss('host-settings', cssMod.default);
 					settingsCssLoaded = true;
@@ -147,12 +150,14 @@
 		if (!SettingsWindowComp) {
 			try {
 				const mod = await import('./settings/SettingsWindow.svelte');
+				if (!isMounted || reqSeq !== settingsRequestSeq) return;
 				SettingsWindowComp = mod?.default ?? mod;
 			} catch (err) {
 				console.error('[shell] Failed loading SettingsWindow:', err);
 				return;
 			}
 		}
+		if (!isMounted || reqSeq !== settingsRequestSeq) return;
 		settingsOpenSeq += 1;
 		settingsOpen = true;
 	}
@@ -195,7 +200,7 @@
 			})
 		);
 
-		if (gen !== syncGeneration) return;
+		if (!isMounted || gen !== syncGeneration) return;
 		const allNext = settled.filter((x): x is MountedOverlay => x !== null);
 
 		// On initial boot (no overlays mounted yet), mount immediate chrome surfaces first
@@ -213,7 +218,7 @@
 			const GLib = getGI('GLib', '2.0');
 			let cursor = 0;
 			const mountNextBatch = () => {
-				if (gen !== syncGeneration) return;
+				if (!isMounted || gen !== syncGeneration) return;
 				const slice = deferred.slice(cursor, cursor + 2);
 				cursor += slice.length;
 				if (slice.length > 0) {
@@ -286,6 +291,9 @@
 		});
 
 		return () => {
+			isMounted = false;
+			syncGeneration += 1;
+			settingsRequestSeq += 1;
 			staggerTimerId = clearHostTimer(staggerTimerId);
 			settingsIdleTimerId = clearHostTimer(settingsIdleTimerId);
 			for (const unsub of unsubs) unsub();

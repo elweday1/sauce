@@ -45,15 +45,25 @@ export function measureBounds(node: any, relativeTo: any): ElementBounds | null 
  */
 export function requestFrame(node: any, callback: () => boolean): () => void {
 	if (node && typeof node.add_tick_callback === 'function') {
+		let done = false;
 		const id = node.add_tick_callback(() => {
+			if (done || node.in_destruction?.()) {
+				done = true;
+				return false;
+			}
 			try {
-				return Boolean(callback());
+				const keep = Boolean(callback());
+				if (!keep) done = true;
+				return keep;
 			} catch {
+				done = true;
 				return false;
 			}
 		});
 		return () => {
-			if (typeof node.remove_tick_callback === 'function') {
+			if (done) return;
+			done = true;
+			if (!node.in_destruction?.() && typeof node.remove_tick_callback === 'function') {
 				try {
 					node.remove_tick_callback(id);
 				} catch {

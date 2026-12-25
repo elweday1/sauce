@@ -11,8 +11,9 @@ import {
 	readClipboardText,
 	watchClipboard
 } from '#gtk';
+import { safeRemoveSource } from '../gtk/runtime/signal-scope.ts';
 import { bindAbortToCancellable, getNodeBuiltin } from './abort.ts';
-import { launchDesktopApp, spawnInAppScope } from '../ui/lib/desktop-launch.ts';
+import { launchDesktopApp, spawnInAppScope } from './desktop-launch.ts';
 import type {
 	DesktopA11yApi,
 	DesktopAppAction,
@@ -1050,11 +1051,7 @@ function createGjsDesktopAdapter(): DesktopAdapter {
 				return () => {
 					if (!done) {
 						done = true;
-						try {
-							GLib.source_remove?.(id);
-						} catch {
-							// ignore
-						}
+						safeRemoveSource(GLib, id);
 					}
 				};
 			}

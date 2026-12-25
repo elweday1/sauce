@@ -1,7 +1,7 @@
 /**
  * Dynamic Perceptual Palette & GdkPixbuf Image Extractor (`#gtk/theme`).
  *
- * Pure OKLCH / sRGB / HSL / WCAG color math and pixel extraction live in `#sys/color`.
+ * Pure OKLCH / sRGB / HSL / WCAG color math and pixel extraction live in `./color.ts`.
  */
 
 import '../runtime/polyfills.js';
@@ -24,7 +24,7 @@ import {
 	type ExtractedPalette,
 	type OklchColor,
 	type RgbColor
-} from '../../sys/color.ts';
+} from './color.js';
 
 export {
 	contrastRatio,

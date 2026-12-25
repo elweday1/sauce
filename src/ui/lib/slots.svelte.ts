@@ -89,7 +89,8 @@ export function registerSlot(
 /** Returns all entries contributed to a layout slot, sorted by priority desc then order asc (reactive). */
 export function resolveSlots(slot: string): readonly SlotEntry[] {
 	void slotRevision;
-	return slotMap.get(slot.trim()) ?? [];
+	const list = slotMap.get(slot.trim());
+	return list ? [...list] : [];
 }
 
 /**

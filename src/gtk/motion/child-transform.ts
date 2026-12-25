@@ -9,6 +9,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { registerWidgetDisposer } from '../renderer/disposers.js';
 
 interface ChildOffset {
 	dx: number;
@@ -30,6 +31,33 @@ let cachedBinLayoutClass: any = null;
 let cachedGenericLayoutClass: any = null;
 
 const driversByParent = new WeakMap<object, ParentDriver>();
+const parentByChild = new WeakMap<object, object>();
+
+registerWidgetDisposer((widget) => {
+	// If this widget had active child offsets on a parent, clear them even if already detached
+	const trackedParent = parentByChild.get(widget);
+	if (trackedParent) {
+		parentByChild.delete(widget);
+		const driver = driversByParent.get(trackedParent);
+		if (driver && driver.layout._offsets.delete(widget)) {
+			cleanupDriverIfEmpty(trackedParent, driver);
+		}
+	}
+	// If this widget was itself a parent with an active wrapper layout manager, release references
+	const ownDriver = driversByParent.get(widget);
+	if (ownDriver) {
+		driversByParent.delete(widget);
+		for (const child of ownDriver.layout._offsets.keys()) {
+			if (child && typeof child === 'object') {
+				parentByChild.delete(child);
+			}
+		}
+		ownDriver.layout._offsets.clear();
+		if (ownDriver.kind === 'generic') {
+			ownDriver.layout._inner = null;
+		}
+	}
+});
 
 function sumChannels(channels: ChildChannelMap): ChildOffset {
 	let dx = 0;
@@ -185,17 +213,35 @@ function cleanupDriverIfEmpty(parent: any, driver: ParentDriver): void {
 
 /** Sets a named GPU translation channel `(dx, dy)` on `widget` via its parent's layout manager. */
 export function setWidgetChildOffset(widget: any, channel: string, dx: number, dy = 0): void {
-	const parent = widget?.get_parent?.();
+	const clearing = Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01;
+	const liveParent = widget?.get_parent?.() ?? null;
+	const trackedParent = widget && typeof widget === 'object' ? (parentByChild.get(widget) ?? null) : null;
+	const parent = liveParent ?? (clearing ? trackedParent : null);
 	if (!parent || typeof parent.set_layout_manager !== 'function') return;
 
+	if (trackedParent && liveParent && trackedParent !== liveParent) {
+		const oldDriver = driversByParent.get(trackedParent);
+		if (oldDriver && oldDriver.layout._offsets.delete(widget)) {
+			cleanupDriverIfEmpty(trackedParent, oldDriver);
+		}
+		parentByChild.delete(widget);
+	}
+
 	const existing = driversByParent.get(parent);
-	if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
-		if (!existing) return;
+	if (clearing) {
+		if (!existing) {
+			if (widget && typeof widget === 'object') parentByChild.delete(widget);
+			return;
+		}
 		const channels = existing.layout._offsets.get(widget);
-		if (!channels) return;
+		if (!channels) {
+			if (widget && typeof widget === 'object') parentByChild.delete(widget);
+			return;
+		}
 		channels.delete(channel);
 		if (channels.size === 0) {
 			existing.layout._offsets.delete(widget);
+			if (widget && typeof widget === 'object') parentByChild.delete(widget);
 		}
 		cleanupDriverIfEmpty(parent, existing);
 		return;
@@ -256,6 +302,9 @@ export function setWidgetChildOffset(widget: any, channel: string, dx: number, d
 		driver.layout._offsets.set(widget, channels);
 	}
 	channels.set(channel, { dx, dy });
+	if (widget && typeof widget === 'object') {
+		parentByChild.set(widget, parent);
+	}
 	driver.layout.layout_changed?.();
 }
 

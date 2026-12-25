@@ -222,7 +222,7 @@ export class DictationStore {
 				// ignore
 			}
 		}
-		if (this.#ctx.config?.preload !== false) {
+		if (this.#ctx.config?.preload === true) {
 			this.#ensureDaemon();
 		}
 	}
@@ -238,7 +238,7 @@ export class DictationStore {
 		this.#clearPreloadTimer();
 		this.#ctx = ctx;
 		this.#disposed = false;
-		if (ctx && ctx.config?.preload !== false) {
+		if (ctx && ctx.config?.preload === true) {
 			this.#preloadTimer = setTimeout(() => {
 				this.#preloadTimer = null;
 				if (!this.#disposed && this.#ctx === ctx) {
@@ -344,9 +344,9 @@ export class DictationStore {
 		if (typeof cfgIdleUnload === 'number' && Number.isFinite(cfgIdleUnload) && cfgIdleUnload >= 0) {
 			args.push('--idle-unload-sec', String(Math.floor(cfgIdleUnload)));
 		} else {
-			args.push('--idle-unload-sec', '0');
+			args.push('--idle-unload-sec', '120');
 		}
-		if (cfg?.preload !== false) {
+		if (cfg?.preload === true) {
 			args.push('--preload');
 		}
 		if (cfg?.avoidBluetoothMic !== false) {

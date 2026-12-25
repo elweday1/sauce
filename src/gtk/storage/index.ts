@@ -143,6 +143,7 @@ function createGioFsAdapter(): StorageFsAdapter {
 						(Gio.FileCreateFlags?.PRIVATE ?? 1) |
 						(Gio.FileCreateFlags?.REPLACE_DESTINATION ?? 2);
 					if (typeof dst.replace_contents === 'function') {
+						// sauce-lint-allow core/no-sync-io-or-subprocess: synchronous StorageFsAdapter.writeAtomic API (async callers use writeAtomicAsync)
 						dst.replace_contents(encoded, null, false, flags, null);
 						enforcePrivateFileMode(Gio, dst);
 						return true;

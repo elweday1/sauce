@@ -258,7 +258,7 @@
 				key === 'ArrowUp' || key === 'ArrowDown' ||
 				key === 'Home' || key === 'End'
 			) {
-				const curIdx = folder.apps.findIndex((a) => Boolean(tileButtonWidgets.get(a.key)?.has_focus?.()));
+				const curIdx = folder.apps.findIndex((a) => Boolean(tileButtonWidgets.get(a.key)?.has_focus));
 				const nextIdx = computeFolderGridNextIndex(curIdx, folder.apps.length, cols, key);
 				const target = nextIdx !== null ? folder.apps[nextIdx] : null;
 				if (target) {

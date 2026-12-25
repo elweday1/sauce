@@ -2,6 +2,7 @@
 	import {
 		drawImageToCairo,
 		getImageSize,
+		releaseImage,
 		scaleImage,
 		unwrapImageHandle,
 		wrapImageHandle,
@@ -51,7 +52,11 @@
 			}
 			if (bySize.size >= 8) {
 				const first = bySize.keys().next().value;
-				if (first !== undefined) bySize.delete(first);
+				if (first !== undefined) {
+					const evicted = bySize.get(first);
+					bySize.delete(first);
+					if (evicted && evicted !== src) releaseImage(evicted);
+				}
 			}
 			bySize.set(targetPx, result);
 			return result;
@@ -69,11 +74,17 @@
 	}
 
 	function putFileIcon(key: string, pb: ImageHandle): void {
-		if (fileIconCache.has(key)) fileIconCache.delete(key);
+		const prev = fileIconCache.get(key);
+		if (prev !== undefined) {
+			fileIconCache.delete(key);
+			if (prev !== pb) releaseImage(prev);
+		}
 		while (fileIconCache.size >= MAX_FILE_ICON_CACHE) {
 			const oldest = fileIconCache.keys().next().value;
 			if (oldest === undefined) break;
+			const evicted = fileIconCache.get(oldest);
 			fileIconCache.delete(oldest);
+			if (evicted && evicted !== pb) releaseImage(evicted);
 		}
 		fileIconCache.set(key, pb);
 	}

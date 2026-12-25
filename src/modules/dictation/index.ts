@@ -150,9 +150,9 @@ export const dictationModule: ModuleBehavior<DictationConfig> = {
 						description: 'Use the built-in mic to avoid Bluetooth A2DP/HFP switching lag',
 						icon: 'bluetooth_audio'
 					}),
-					owned.toggle('preload', true, {
+					owned.toggle('preload', false, {
 						label: 'Keep Model Warm',
-						description: 'Preload the speech model in the background for instant start',
+						description: 'Preload the speech model in the background (~550 MB+ RAM) for instant start',
 						icon: 'bolt'
 					}),
 					owned.slider('hotwordsScore', 2.0, {
@@ -220,7 +220,7 @@ export const dictationModule: ModuleBehavior<DictationConfig> = {
 				autoCleanup: ctx.config?.autoCleanup !== false,
 				liveTyping: ctx.config?.liveTyping !== false,
 				avoidBluetoothMic: ctx.config?.avoidBluetoothMic !== false,
-				preload: ctx.config?.preload !== false,
+				preload: ctx.config?.preload === true,
 				hotwords: ctx.config?.hotwords ?? [],
 				modelDir: ctx.config?.modelDir ?? ''
 			});
@@ -233,7 +233,7 @@ export const dictationModule: ModuleBehavior<DictationConfig> = {
 				autoCleanup: true,
 				autoStructure: true,
 				avoidBluetoothMic: true,
-				preload: true,
+				preload: false,
 				hotwordsScore: 2.0
 			},
 			() => {

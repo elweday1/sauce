@@ -10,7 +10,7 @@
  */
 
 import type { HostHookEntry } from './config.ts';
-import { getHostGI, getNodeBuiltin, getUserConfigDir } from './env.ts';
+import { getHostGI, getNodeBuiltin, getUserConfigDir, safeRemoveSource } from './env.ts';
 import type { ShellHost } from './index.ts';
 import type { EventHandle } from './types.ts';
 
@@ -97,11 +97,7 @@ function scheduleTimer(delayMs: number, callback: () => void): TimerHandle {
 				if (id !== null) {
 					const toRemove = id;
 					id = null;
-					try {
-						GLib.Source.remove(toRemove);
-					} catch {
-						// Ignore already-removed timer
-					}
+					safeRemoveSource(GLib, toRemove);
 				}
 			}
 		};
@@ -195,7 +191,15 @@ function createDefaultExecutor(
 				}
 				let settled = false;
 				let timedOut = false;
-				const handle: ActiveHookProcess = { kill() { try { proc.force_exit(); } catch {} } };
+				const handle: ActiveHookProcess = {
+					kill() {
+						try {
+							proc.force_exit();
+						} catch {
+							// Process already exited
+						}
+					}
+				};
 				activeProcs.add(handle);
 				const timer = timeoutMs > 0 ? scheduleTimer(timeoutMs, () => { if (!settled) { timedOut = true; handle.kill(); } }) : null;
 				proc.communicate_utf8_async(null, null, (p: any, res: any) => {
@@ -204,9 +208,18 @@ function createDefaultExecutor(
 					if (settled) return;
 					settled = true;
 					let stderr = '';
-					try { const [, , errText] = p.communicate_utf8_finish(res); if (typeof errText === 'string') stderr = errText.slice(0, MAX_STDERR_BYTES); } catch {}
-					let exitCode: number | null = null;
-					try { exitCode = p.get_if_exited() ? Number(p.get_exit_status()) : null; } catch {}
+					try {
+						const [, , errText] = p.communicate_utf8_finish(res);
+						if (typeof errText === 'string') stderr = errText.slice(0, MAX_STDERR_BYTES);
+					} catch (err) {
+						stderr = err instanceof Error ? err.message.slice(0, MAX_STDERR_BYTES) : '';
+					}
+					let exitCode: number | null;
+					try {
+						exitCode = p.get_if_exited() ? Number(p.get_exit_status()) : null;
+					} catch {
+						exitCode = null;
+					}
 					resolve({ ok: !timedOut && exitCode === 0, exitCode, timedOut, stderr });
 				});
 			});
@@ -224,7 +237,15 @@ function createDefaultExecutor(
 				let stderr = '';
 				let timedOut = false;
 				let settled = false;
-				const handle: ActiveHookProcess = { kill() { try { child.kill('SIGKILL'); } catch {} } };
+				const handle: ActiveHookProcess = {
+					kill() {
+						try {
+							child.kill('SIGKILL');
+						} catch {
+							// Process already exited
+						}
+					}
+				};
 				activeProcs.add(handle);
 				child.stderr?.on('data', (chunk: Buffer | string) => {
 					if (stderr.length < MAX_STDERR_BYTES) stderr += String(chunk).slice(0, MAX_STDERR_BYTES - stderr.length);

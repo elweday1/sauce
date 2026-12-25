@@ -28,7 +28,7 @@ export function createRetainedValue<T extends object>(
 	fallback: T
 ): RetainedValueStore<T> {
 	let current = $state.raw<T>(fallback);
-	let activeHandle: EventHandle<any> | null = null;
+	let activeHandle = $state.raw<EventHandle<any> | null>(null);
 	let unsubUpdate: (() => void) | null = null;
 	let unsubDispose: (() => void) | null = null;
 

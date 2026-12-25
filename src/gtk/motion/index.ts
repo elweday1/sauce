@@ -10,7 +10,7 @@
 import '../runtime/polyfills.js';
 import { createSubscriber } from 'svelte/reactivity';
 import { getGI } from '../runtime/gi.js';
-import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
+import { connectManaged, safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { desktopStyle } from '../reactivity/desktop.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import { getRefreshRateDt } from './animator.js';
@@ -930,6 +930,8 @@ export function animatePopover(
 			}
 		}
 
+		let inTickCallback = false;
+
 		function stopAnim() {
 			if (deferredMapDispose) {
 				const d = deferredMapDispose;
@@ -939,10 +941,12 @@ export function animatePopover(
 			if (animTickId !== null) {
 				const id = animTickId;
 				animTickId = null;
-				try {
-					widget.remove_tick_callback?.(id);
-				} catch {
-					// ignore
+				if (!inTickCallback) {
+					try {
+						widget.remove_tick_callback?.(id);
+					} catch {
+						// ignore
+					}
 				}
 			}
 			if (fallbackTimerDispose) {
@@ -1027,7 +1031,13 @@ export function animatePopover(
 							animTickId = null;
 							return GLib?.SOURCE_REMOVE ?? false;
 						}
-						const keep = step(monotonicNowUs(GLib, clock), clock);
+						inTickCallback = true;
+						let keep: boolean;
+						try {
+							keep = step(monotonicNowUs(GLib, clock), clock);
+						} finally {
+							inTickCallback = false;
+						}
 						if (!keep) {
 							animTickId = null;
 							return GLib?.SOURCE_REMOVE ?? false;
@@ -1347,42 +1357,36 @@ export function animateWidgetExit(
 		let elapsed = 0;
 		let lastUs = 0;
 		let tickId: number | null = null;
-		let unmapId: number | null = null;
+		let disconnectUnmap: (() => void) | null = null;
 
-		const done = () => {
+		const done = (fromTick = false) => {
 			if (finished) return;
 			finished = true;
 			if (tickId !== null) {
-				try {
-					widget.remove_tick_callback?.(tickId);
-				} catch {
-					// ignore
-				}
+				const id = tickId;
 				tickId = null;
-			}
-			if (unmapId !== null) {
-				try {
-					widget.disconnect?.(unmapId);
-				} catch {
-					// ignore
+				if (!fromTick) {
+					try {
+						widget.remove_tick_callback?.(id);
+					} catch {
+						// ignore
+					}
 				}
-				unmapId = null;
+			}
+			if (disconnectUnmap !== null) {
+				const d = disconnectUnmap;
+				disconnectUnmap = null;
+				d();
 			}
 			clearWidgetChildOffset(widget, 'exit');
 			resolve();
 		};
 
-		try {
-			if (typeof widget.connect === 'function') {
-				unmapId = widget.connect('unmap', done);
-			}
-		} catch {
-			unmapId = null;
-		}
+		disconnectUnmap = connectManaged(widget, 'unmap', () => done(false));
 
 		tickId = widget.add_tick_callback((_w: any, clock: any) => {
 			if (finished || widget.in_destruction?.()) {
-				done();
+				done(true);
 				return GLib?.SOURCE_REMOVE ?? false;
 			}
 			const nowUs = monotonicNowUs(GLib, clock);
@@ -1399,7 +1403,7 @@ export function animateWidgetExit(
 			}
 			widget.set_opacity?.(Math.max(0, 1 - t));
 			if (t >= 1) {
-				done();
+				done(true);
 				return GLib?.SOURCE_REMOVE ?? false;
 			}
 			return GLib?.SOURCE_CONTINUE ?? true;
@@ -1526,6 +1530,11 @@ export function animateMount(
 			if (typeof widget.add_tick_callback === 'function' && widget.get_mapped?.()) {
 				lastUs = 0;
 				tickId = widget.add_tick_callback((_w: any, clock: any) => {
+					if (widget.in_destruction?.() || widget.get_mapped?.() === false) {
+						tickId = null;
+						lastUs = 0;
+						return GLib?.SOURCE_REMOVE ?? false;
+					}
 					const nowUs = monotonicNowUs(GLib, clock);
 					const dt =
 						lastUs === 0

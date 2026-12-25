@@ -8,7 +8,7 @@ export {
 	readClipboardText,
 	watchClipboard
 } from './runtime/clipboard.js';
-export { SignalScope, connectManaged, safeRemoveController } from './runtime/signal-scope.js';
+export { SignalScope, connectManaged, safeRemoveController, safeRemoveSource } from './runtime/signal-scope.js';
 export {
 	announce,
 	applyAriaAttribute,

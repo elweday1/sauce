@@ -11,7 +11,7 @@
 
 import { getGI } from '../runtime/gi.js';
 import { desktopStyle } from '../reactivity/desktop.js';
-import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
+import { registerWidgetDisposer } from '../renderer/disposers.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import {
 	getRefreshRateDt,
@@ -144,6 +144,10 @@ function getLiquidMeterClass(): any {
 					}
 					return GLib?.SOURCE_CONTINUE ?? true;
 				});
+			}
+
+			dispose(): void {
+				this._stopTick();
 			}
 
 			vfunc_unmap(): void {
@@ -301,6 +305,22 @@ function getLiquidMeterClass(): any {
 	return cachedLiquidMeterClass;
 }
 
+const liquidMeterByBox = new WeakMap<object, any>();
+
+registerWidgetDisposer((widget) => {
+	const meter = liquidMeterByBox.get(widget);
+	if (!meter) return;
+	liquidMeterByBox.delete(widget);
+	try {
+		meter.dispose?.();
+		if (!widget.in_destruction?.() && meter.get_parent?.() === widget) {
+			widget.remove?.(meter);
+		}
+	} catch {
+		// ignore already-disposed box/meter
+	}
+});
+
 export function liquidMeterBar(
 	options: LiquidMeterOptions
 ): (node: GtkElementNode) => void | (() => void) {
@@ -310,10 +330,10 @@ export function liquidMeterBar(
 		const Cls = getLiquidMeterClass();
 		if (!Cls) return;
 
-		let meter: any = box.__shellLiquidMeter ?? null;
+		let meter: any = liquidMeterByBox.get(box) ?? null;
 		if (!meter) {
 			meter = new Cls();
-			box.__shellLiquidMeter = meter;
+			liquidMeterByBox.set(box, meter);
 			box.append(meter);
 		}
 		void desktopStyle.themeRevision;
@@ -395,6 +415,13 @@ function getLiquidGlassClass(): any {
 				this._radius = opts.radius;
 				this._surface = opts.surface ?? 'card';
 				if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
+			}
+
+			clearConfig(): void {
+				this._getStage = null;
+				this._getTexture = null;
+				this._getState = null;
+				this._isLight = null;
 			}
 
 			vfunc_snapshot(snapshot: any): void {
@@ -608,6 +635,22 @@ function getLiquidGlassClass(): any {
 	return cachedLiquidGlassClass;
 }
 
+const liquidGlassByOverlay = new WeakMap<object, any>();
+
+registerWidgetDisposer((widget) => {
+	const glass = liquidGlassByOverlay.get(widget);
+	if (!glass) return;
+	liquidGlassByOverlay.delete(widget);
+	try {
+		glass.clearConfig?.();
+		if (!widget.in_destruction?.() && widget.get_child?.() === glass) {
+			widget.set_child?.(null);
+		}
+	} catch {
+		// ignore already-disposed overlay/glass
+	}
+});
+
 /**
  * Attaches a pure-GPU Liquid Glass backdrop (`ShellGskLiquidGlass`) as the base child
  * of a `<overlay>` widget so every lockscreen/greeter capsule & card renders pixel-aligned
@@ -622,10 +665,10 @@ export function liquidGlassBackdrop(
 		const Cls = getLiquidGlassClass();
 		if (!Cls) return;
 
-		let glass: any = overlay.__shellLiquidGlass ?? null;
+		let glass: any = liquidGlassByOverlay.get(overlay) ?? null;
 		if (!glass) {
 			glass = new Cls();
-			overlay.__shellLiquidGlass = glass;
+			liquidGlassByOverlay.set(overlay, glass);
 			overlay.set_child(glass);
 		}
 		let child = overlay.get_first_child?.();

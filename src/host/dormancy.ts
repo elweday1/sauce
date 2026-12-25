@@ -147,6 +147,9 @@ export function armDormantModule(this: ShellHost, id: string, activation: Module
 
 	for (const topic of triggers) {
 		const unsub = this.on(topic, (data, ev) => {
+			if (record.pendingEvents.length >= 64) {
+				record.pendingEvents.shift();
+			}
 			record.pendingEvents.push({ topic, data, ev });
 			void this.hydrateModule(id, topic, 'event-trigger').catch((err) => {
 				this.onError(`On-demand hydration failed for "${id}" on "${topic}"`, err);
@@ -182,6 +185,9 @@ export async function hydrateModule(
 		throw new Error(`Cannot hydrate module "${id}" while host is stopped.`);
 	}
 	return this.withModuleLock(id, async () => {
+		if (!this._running) {
+			throw new Error(`Cannot hydrate module "${id}" while host is stopped.`);
+		}
 		const existing = this.activeModules.get(id);
 		if (existing) {
 			const staleDormant = this.disarmDormantModule(id);
@@ -210,6 +216,9 @@ export async function hydrateModule(
 			rootModuleIds: [id],
 			onWarn: this.onWarn
 		});
+		if (!this._running) {
+			throw new Error(`Cannot hydrate module "${id}" while host is stopped.`);
+		}
 		this.recordQuarantined(graph.failedModules);
 		this.throwIfQuarantined(graph, id);
 

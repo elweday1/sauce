@@ -164,6 +164,10 @@ export interface RunAppOptions<Props extends Record<string, any> = Record<string
 	perfTrace?: boolean;
 	/** Callback invoked right after the root component is mounted. */
 	onMounted?: (mounted: MountedGtkApp, app: any) => void;
+	/** Async hook awaited while the GLib main loop is still alive on SIGINT/SIGTERM/autoQuitMs before `app.quit()`. */
+	beforeQuit?: () => Promise<void> | void;
+	/** Max ms to wait for `beforeQuit` before forcing `app.quit()` (default: 4000). */
+	shutdownTimeoutMs?: number;
 }
 
 /**
@@ -270,14 +274,53 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 			}
 			autoQuitSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, options.autoQuitMs, () => {
 				autoQuitSourceId = null;
-				app.quit();
+				requestGracefulQuit();
 				return GLib.SOURCE_REMOVE ?? false;
 			});
 		}
 	});
 
-	// Install clean SIGINT/SIGTERM handlers so `kill` shuts down GTK cleanly without zombies.
+	// Install clean SIGINT/SIGTERM handlers so `kill` / `systemctl stop` runs async teardown
+	// while the GLib main loop is STILL alive, before calling `app.quit()`.
 	// Prefer `GLibUnix.signal_add` (GJS 1.80+) to avoid deprecated `GLib.unix_signal_add` warnings.
+	let quitting = false;
+	const requestGracefulQuit = () => {
+		if (quitting) {
+			app.quit();
+			return;
+		}
+		quitting = true;
+		if (!options.beforeQuit) {
+			app.quit();
+			return;
+		}
+		const maxMs = typeof options.shutdownTimeoutMs === 'number' && options.shutdownTimeoutMs > 0
+			? Math.round(options.shutdownTimeoutMs)
+			: 4000;
+		let finished = false;
+		const finishQuit = () => {
+			if (finished) return;
+			finished = true;
+			if (deadlineId !== null) {
+				removeGLibSource(deadlineId);
+				deadlineId = null;
+			}
+			app.quit();
+		};
+		let deadlineId: number | null = null;
+		if (GLib?.timeout_add) {
+			deadlineId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, maxMs, () => {
+				deadlineId = null;
+				finishQuit();
+				return GLib.SOURCE_REMOVE ?? false;
+			});
+		}
+		Promise.resolve()
+			.then(() => options.beforeQuit?.())
+			.catch((err) => reportError('Error during beforeQuit', err))
+			.finally(finishQuit);
+	};
+
 	const signalSources = new Set<number>();
 	const GLibUnix = getGI('GLibUnix', '2.0');
 	const addUnixSignal: ((prio: number, sig: number, cb: () => boolean) => number) | null =
@@ -292,7 +335,7 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 				let sid = 0;
 				sid = addUnixSignal(GLib?.PRIORITY_DEFAULT ?? 0, sig, () => {
 					signalSources.delete(sid);
-					app.quit();
+					requestGracefulQuit();
 					return GLib?.SOURCE_REMOVE ?? false;
 				});
 				signalSources.add(sid);
